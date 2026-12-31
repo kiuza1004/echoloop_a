@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AudioLines,
   Bookmark,
   ChevronDown,
   ChevronUp,
@@ -33,6 +34,19 @@ export function SavedClipsSection({
     const link = document.createElement('a');
     link.href = url;
     link.download = clip.fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleDownloadAudio = (clip: SavedClip) => {
+    if (!clip.fallbackAudioBlob) return;
+    const url = URL.createObjectURL(clip.fallbackAudioBlob);
+    const link = document.createElement('a');
+    link.href = url;
+    const base = clip.fileName.replace(/\.[^/.]+$/, '') || 'cliphear';
+    link.download = `${base}.wav`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -107,6 +121,12 @@ export function SavedClipsSection({
                             {clip.loopRange.end?.toFixed(1)}s
                           </span>
                         )}
+                        {clip.fallbackAudioBlob && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-emerald-500/20 px-1.5 py-0.5 text-emerald-200">
+                            <AudioLines className="h-2.5 w-2.5" />
+                            WAV 보강
+                          </span>
+                        )}
                         {clip.analysisResult && (
                           <span className="inline-flex items-center gap-0.5 rounded bg-cyan-500/20 px-1.5 py-0.5 text-cyan-200">
                             <Sparkles className="h-2.5 w-2.5" />
@@ -135,11 +155,22 @@ export function SavedClipsSection({
                         type="button"
                         onClick={() => handleDownload(clip)}
                         aria-label={`${clip.title} 파일 다운로드`}
-                        title="기기로 파일 저장"
+                        title="기기로 영상 저장"
                         className="rounded-lg border border-slate-700 bg-surface-900 p-1.5 text-slate-300 transition hover:bg-surface-700"
                       >
                         <Download className="h-3.5 w-3.5" />
                       </button>
+                      {clip.fallbackAudioBlob && (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadAudio(clip)}
+                          aria-label={`${clip.title} WAV 오디오 다운로드`}
+                          title="기기로 오디오(WAV) 저장"
+                          className="rounded-lg border border-emerald-600/50 bg-surface-900 p-1.5 text-emerald-300 transition hover:bg-emerald-500/15"
+                        >
+                          <AudioLines className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onDeleteClip(clip.id)}

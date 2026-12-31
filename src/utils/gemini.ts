@@ -5,7 +5,7 @@ import type {
   LanguageOption,
   LoopRange
 } from '../types';
-import { extractAudioWav } from './mediaProcessor';
+import { blobToBase64, extractAudioWav } from './mediaProcessor';
 import { fileToBase64, MAX_INLINE_VIDEO_BYTES } from './video';
 
 export type GeminiErrorCode =
@@ -143,6 +143,7 @@ export function parseGeminiJsonResponse(rawText: string): AnalysisResult {
 
 interface AnalyzeClipParams {
   file: File;
+  fallbackAudioBlob?: Blob | null;
   apiKey: string;
   language: LanguageOption;
   model: GeminiModelId;
@@ -159,6 +160,7 @@ export interface AnalyzeClipResponse {
 
 export async function analyzeVideoClip({
   file,
+  fallbackAudioBlob,
   apiKey,
   language,
   model,
@@ -178,16 +180,33 @@ export async function analyzeVideoClip({
     loopRange?.end !== undefined &&
     loopRange.end > loopRange.start;
 
-  const shouldUseAudio = preferAudioOnly || file.size > MAX_INLINE_VIDEO_BYTES;
+  const shouldUseAudio =
+    Boolean(fallbackAudioBlob) || preferAudioOnly || file.size > MAX_INLINE_VIDEO_BYTES;
 
   let base64: string;
   let mimeType: string;
   let mode: AnalysisMode;
   let sentBytes: number;
 
-  if (shouldUseAudio) {
+  if (fallbackAudioBlob && !hasLoopSlice) {
+    if (fallbackAudioBlob.size > MAX_INLINE_VIDEO_BYTES) {
+      throw new GeminiApiError(
+        'PAYLOAD_TOO_LARGE',
+        '오디오 추출 용량이 14.5MB를 초과합니다. [시작점 A]와 [종료점 B]를 지정해 짧은 구간만 분석해 주세요.'
+      );
+    }
+    base64 = await blobToBase64(fallbackAudioBlob);
+    mimeType = fallbackAudioBlob.type || 'audio/wav';
+    mode = 'audio';
+    sentBytes = fallbackAudioBlob.size;
+  } else if (shouldUseAudio) {
+    const audioSourceFile = fallbackAudioBlob
+      ? new File([fallbackAudioBlob], 'fallback-audio.wav', {
+          type: fallbackAudioBlob.type || 'audio/wav'
+        })
+      : file;
     const extracted = await extractAudioWav(
-      file,
+      audioSourceFile,
       hasLoopSlice ? loopRange?.start : null,
       hasLoopSlice ? loopRange?.end : null
     );

@@ -47,6 +47,7 @@ export interface SavedClip {
   sizeBytes: number;
   duration: number | null;
   blob: Blob;
+  fallbackAudioBlob?: Blob | null;
   loopRange: LoopRange;
   playbackRate: PlaybackSpeed;
   analysisResult: AnalysisResult | null;

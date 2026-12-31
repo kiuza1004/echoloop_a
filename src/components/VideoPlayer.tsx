@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AudioLines,
   Bookmark,
   Check,
   Download,
@@ -23,6 +24,7 @@ const MIN_LOOP_GAP_SEC = 0.15;
 
 interface VideoPlayerProps {
   videoUrl: string;
+  fallbackAudioUrl?: string | null;
   fileName: string;
   loopRange: LoopRange;
   playbackRate: PlaybackSpeed;
@@ -42,6 +44,7 @@ interface VideoPlayerProps {
 
 export function VideoPlayer({
   videoUrl,
+  fallbackAudioUrl,
   fileName,
   loopRange,
   playbackRate,
@@ -59,6 +62,7 @@ export function VideoPlayer({
   onDownloadCurrent
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const fallbackAudioRef = useRef<HTMLAudioElement>(null);
   const rafRef = useRef<number | null>(null);
   const loopRef = useRef<LoopRange>(loopRange);
 
@@ -69,31 +73,61 @@ export function VideoPlayer({
   const [loopHint, setLoopHint] = useState<string | null>(null);
 
   loopRef.current = loopRange;
+  const hasFallbackAudio = Boolean(fallbackAudioUrl);
 
   const isLoopActive =
     loopRange.start !== null &&
     loopRange.end !== null &&
     loopRange.end > loopRange.start;
 
+  // Reset player & mute state whenever a new video/saved clip is loaded
   useEffect(() => {
     setIsPlaying(false);
+    setIsMuted(false);
     setCurrentTime(0);
     setDuration(0);
     setLoopHint(null);
-  }, [videoUrl]);
+    if (videoRef.current) {
+      videoRef.current.muted = Boolean(fallbackAudioUrl);
+    }
+    if (fallbackAudioRef.current) {
+      fallbackAudioRef.current.muted = false;
+      fallbackAudioRef.current.currentTime = 0;
+    }
+  }, [videoUrl, fallbackAudioUrl]);
 
   const syncPlaybackSettings = useCallback(() => {
     const video = videoRef.current;
-    if (!video) return;
-    applyPitchPreservation(video);
-    if (video.playbackRate !== playbackRate) {
-      video.playbackRate = playbackRate;
+    if (video) {
+      applyPitchPreservation(video);
+      if (video.playbackRate !== playbackRate) {
+        video.playbackRate = playbackRate;
+      }
+      video.muted = hasFallbackAudio ? true : isMuted;
     }
-  }, [playbackRate]);
+    const audio = fallbackAudioRef.current;
+    if (audio) {
+      applyPitchPreservation(audio as unknown as HTMLVideoElement);
+      if (audio.playbackRate !== playbackRate) {
+        audio.playbackRate = playbackRate;
+      }
+      audio.muted = isMuted;
+    }
+  }, [playbackRate, hasFallbackAudio, isMuted]);
 
   useEffect(() => {
     syncPlaybackSettings();
   }, [syncPlaybackSettings, videoUrl]);
+
+  const syncTimeToMedia = useCallback((nextTime: number) => {
+    if (videoRef.current) {
+      videoRef.current.currentTime = nextTime;
+    }
+    if (fallbackAudioRef.current) {
+      fallbackAudioRef.current.currentTime = nextTime;
+    }
+    setCurrentTime(nextTime);
+  }, []);
 
   useEffect(() => {
     if (!isPlaying) {
@@ -106,15 +140,26 @@ export function VideoPlayer({
 
     const tick = () => {
       const video = videoRef.current;
+      const audio = fallbackAudioRef.current;
       if (video) {
         const { start, end } = loopRef.current;
         if (start !== null && end !== null && end > start) {
           if (video.currentTime >= end || video.ended) {
             video.currentTime = start;
+            if (audio) {
+              audio.currentTime = start;
+              if (audio.paused) {
+                void audio.play().catch(() => undefined);
+              }
+            }
             if (video.paused) {
               void video.play().catch(() => undefined);
             }
           }
+        }
+        // Keep fallback audio aligned if drift exceeds 0.12s
+        if (audio && !audio.paused && Math.abs(audio.currentTime - video.currentTime) > 0.12) {
+          audio.currentTime = video.currentTime;
         }
         setCurrentTime(video.currentTime);
       }
@@ -132,21 +177,29 @@ export function VideoPlayer({
 
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
+    const audio = fallbackAudioRef.current;
     if (!video) return;
 
     if (video.paused || video.ended) {
       const { start, end } = loopRef.current;
+      let targetTime = video.currentTime;
       if (
         start !== null &&
         end !== null &&
         (video.currentTime < start || video.currentTime >= end)
       ) {
+        targetTime = start;
         video.currentTime = start;
+      }
+      if (audio) {
+        audio.currentTime = targetTime;
+        void audio.play().catch(() => undefined);
       }
       syncPlaybackSettings();
       void video.play().catch(() => undefined);
     } else {
       video.pause();
+      audio?.pause();
     }
   }, [syncPlaybackSettings]);
 
@@ -156,6 +209,11 @@ export function VideoPlayer({
     if (video) {
       applyPitchPreservation(video);
       video.playbackRate = speed;
+    }
+    const audio = fallbackAudioRef.current;
+    if (audio) {
+      applyPitchPreservation(audio as unknown as HTMLVideoElement);
+      audio.playbackRate = speed;
     }
   };
 
@@ -167,16 +225,12 @@ export function VideoPlayer({
         ? loopRange.start
         : 0;
     const nextTime = Math.max(minBound, video.currentTime - seconds);
-    video.currentTime = nextTime;
-    setCurrentTime(nextTime);
+    syncTimeToMedia(nextTime);
   };
 
   const handleSeekChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const video = videoRef.current;
-    if (!video) return;
     const nextTime = Number(event.target.value);
-    video.currentTime = nextTime;
-    setCurrentTime(nextTime);
+    syncTimeToMedia(nextTime);
   };
 
   const handleSetPointA = () => {
@@ -196,6 +250,7 @@ export function VideoPlayer({
 
   const handleSetPointB = () => {
     const video = videoRef.current;
+    const audio = fallbackAudioRef.current;
     if (!video) return;
     const t = Number(video.currentTime.toFixed(2));
 
@@ -206,9 +261,9 @@ export function VideoPlayer({
       }
       onLoopRangeChange({ start: 0, end: t });
       setLoopHint('시작점 A(0.0초)부터 자동 구간 반복을 시작합니다.');
-      video.currentTime = 0;
-      setCurrentTime(0);
+      syncTimeToMedia(0);
       syncPlaybackSettings();
+      if (audio) void audio.play().catch(() => undefined);
       void video.play().catch(() => undefined);
       return;
     }
@@ -220,9 +275,9 @@ export function VideoPlayer({
 
     setLoopHint(null);
     onLoopRangeChange({ start: loopRange.start, end: t });
-    video.currentTime = loopRange.start;
-    setCurrentTime(loopRange.start);
+    syncTimeToMedia(loopRange.start);
     syncPlaybackSettings();
+    if (audio) void audio.play().catch(() => undefined);
     void video.play().catch(() => undefined);
   };
 
@@ -232,11 +287,14 @@ export function VideoPlayer({
   };
 
   const toggleMute = () => {
-    const video = videoRef.current;
-    if (!video) return;
     const nextMuted = !isMuted;
-    video.muted = nextMuted;
     setIsMuted(nextMuted);
+    if (videoRef.current) {
+      videoRef.current.muted = hasFallbackAudio ? true : nextMuted;
+    }
+    if (fallbackAudioRef.current) {
+      fallbackAudioRef.current.muted = nextMuted;
+    }
   };
 
   const safeDuration = duration > 0 ? duration : 1;
@@ -248,6 +306,15 @@ export function VideoPlayer({
 
   return (
     <section className="overflow-hidden rounded-2xl border border-slate-800 bg-surface-900 shadow-xl shadow-black/40">
+      {fallbackAudioUrl && (
+        <audio
+          ref={fallbackAudioRef}
+          src={fallbackAudioUrl}
+          preload="auto"
+          className="hidden"
+        />
+      )}
+
       {/* Video Viewport */}
       <div className="relative flex items-center justify-center bg-black">
         <video
@@ -265,16 +332,29 @@ export function VideoPlayer({
           }}
           onPlay={() => {
             syncPlaybackSettings();
+            if (fallbackAudioRef.current && fallbackAudioRef.current.paused) {
+              fallbackAudioRef.current.currentTime = videoRef.current?.currentTime ?? 0;
+              void fallbackAudioRef.current.play().catch(() => undefined);
+            }
             setIsPlaying(true);
           }}
-          onPause={() => setIsPlaying(false)}
+          onPause={() => {
+            fallbackAudioRef.current?.pause();
+            setIsPlaying(false);
+          }}
           onEnded={() => {
             const video = videoRef.current;
+            const audio = fallbackAudioRef.current;
             const { start, end } = loopRef.current;
             if (video && start !== null && end !== null) {
               video.currentTime = start;
+              if (audio) {
+                audio.currentTime = start;
+                void audio.play().catch(() => undefined);
+              }
               void video.play().catch(() => undefined);
             } else {
+              audio?.pause();
               setIsPlaying(false);
             }
           }}
@@ -288,11 +368,19 @@ export function VideoPlayer({
         />
 
         {/* Top Status Badges */}
-        <div className="pointer-events-none absolute left-2.5 right-2.5 top-2.5 flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-cyan-300 backdrop-blur-sm ring-1 ring-white/10">
-            <Gauge className="h-3 w-3" />
-            {playbackRate.toFixed(playbackRate === 1 || playbackRate === 0.5 || playbackRate === 0.7 ? 1 : 2)}x · 피치 유지
-          </span>
+        <div className="pointer-events-none absolute left-2.5 right-2.5 top-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-cyan-300 backdrop-blur-sm ring-1 ring-white/10">
+              <Gauge className="h-3 w-3" />
+              {playbackRate.toFixed(playbackRate === 1 || playbackRate === 0.5 || playbackRate === 0.7 ? 1 : 2)}x · 피치 유지
+            </span>
+            {hasFallbackAudio && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/80 px-2 py-1 text-[10px] font-semibold text-slate-950 backdrop-blur-sm">
+                <AudioLines className="h-3 w-3" />
+                별도 WAV 오디오 동기화
+              </span>
+            )}
+          </div>
 
           {isLoopActive && loopRange.start !== null && loopRange.end !== null && (
             <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/85 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">
@@ -542,8 +630,8 @@ export function VideoPlayer({
                 type="button"
                 disabled={!isLoopActive || !canTrim}
                 onClick={() => {
-                  const vid = videoRef.current;
-                  if (vid && !vid.paused) vid.pause();
+                  videoRef.current?.pause();
+                  fallbackAudioRef.current?.pause();
                   onTrimToLoop();
                 }}
                 title={

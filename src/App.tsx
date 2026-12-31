@@ -38,6 +38,8 @@ export default function App() {
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [fallbackAudioBlob, setFallbackAudioBlob] = useState<Blob | null>(null);
+  const [fallbackAudioUrl, setFallbackAudioUrl] = useState<string | null>(null);
   const [videoDuration, setVideoDuration] = useState<number | null>(null);
   const [loopRange, setLoopRange] = useState<LoopRange>({ start: null, end: null });
   const [playbackRate, setPlaybackRate] = useState<PlaybackSpeed>(1.0);
@@ -59,12 +61,12 @@ export default function App() {
   const [savedClips, setSavedClips] = useState<SavedClip[]>([]);
   const [activeSavedClipId, setActiveSavedClipId] = useState<string | null>(null);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const [audioWarning, setAudioWarning] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const trimAbortRef = useRef<AbortController | null>(null);
   const canTrim = useMemo(() => canTrimVideoInBrowser(), []);
 
-  // Load saved clips from IndexedDB on mount
   useEffect(() => {
     void listSavedClips()
       .then(setSavedClips)
@@ -73,7 +75,6 @@ export default function App() {
       });
   }, []);
 
-  // StrictMode-safe object URL lifecycle (zero server upload, client-memory only)
   useEffect(() => {
     if (!selectedFile) {
       setVideoUrl(null);
@@ -88,7 +89,20 @@ export default function App() {
     };
   }, [selectedFile]);
 
-  // Cancel pending async tasks on unmount
+  useEffect(() => {
+    if (!fallbackAudioBlob) {
+      setFallbackAudioUrl(null);
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(fallbackAudioBlob);
+    setFallbackAudioUrl(objectUrl);
+
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [fallbackAudioBlob]);
+
   useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
@@ -114,6 +128,7 @@ export default function App() {
     trimAbortRef.current = null;
 
     setSelectedFile(file);
+    setFallbackAudioBlob(null);
     setVideoDuration(null);
     setLoopRange({ start: null, end: null });
     setPlaybackRate(1.0);
@@ -127,6 +142,7 @@ export default function App() {
     setSentBytes(null);
     setAnalysisError(null);
     setSaveFeedback(null);
+    setAudioWarning(null);
   }, []);
 
   const handleOpenSettings = useCallback((notice: string | null = null) => {
@@ -169,6 +185,7 @@ export default function App() {
     try {
       const response = await analyzeVideoClip({
         file: selectedFile,
+        fallbackAudioBlob,
         apiKey: settings.apiKey,
         language: settings.language,
         model: settings.model,
@@ -202,7 +219,7 @@ export default function App() {
       }
       setIsAnalyzing(false);
     }
-  }, [selectedFile, settings, loopRange, preferAudioOnly, handleOpenSettings]);
+  }, [selectedFile, fallbackAudioBlob, settings, loopRange, preferAudioOnly, handleOpenSettings]);
 
   const handleTrimToLoop = useCallback(async () => {
     if (!selectedFile || loopRange.start === null || loopRange.end === null) return;
@@ -214,9 +231,10 @@ export default function App() {
     setIsTrimming(true);
     setTrimProgress(0);
     setTrimError(null);
+    setAudioWarning(null);
 
     try {
-      const trimmedFile = await trimAndCompressVideo({
+      const trimmed = await trimAndCompressVideo({
         file: selectedFile,
         startSec: loopRange.start,
         endSec: loopRange.end,
@@ -225,7 +243,8 @@ export default function App() {
         signal: controller.signal
       });
 
-      setSelectedFile(trimmedFile);
+      setSelectedFile(trimmed.file);
+      setFallbackAudioBlob(trimmed.fallbackAudioBlob);
       setVideoDuration(null);
       setLoopRange({ start: null, end: null });
       setActiveSavedClipId(null);
@@ -233,6 +252,7 @@ export default function App() {
       setAnalysisMode(null);
       setSentBytes(null);
       setAnalysisError(null);
+      setAudioWarning(trimmed.audioWarning);
       setSaveFeedback('A-B 구간만 잘라내어 저해상도(360p)로 압축했습니다.');
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -280,9 +300,10 @@ export default function App() {
       title: existing?.title && !analysisResult ? existing.title : defaultTitle,
       fileName: selectedFile.name || 'cliphear.mp4',
       mimeType: inferVideoMimeType(selectedFile),
-      sizeBytes: selectedFile.size,
+      sizeBytes: selectedFile.size + (fallbackAudioBlob?.size ?? 0),
       duration: videoDuration,
       blob: selectedFile,
+      fallbackAudioBlob,
       loopRange,
       playbackRate,
       analysisResult,
@@ -306,6 +327,7 @@ export default function App() {
     }
   }, [
     selectedFile,
+    fallbackAudioBlob,
     activeSavedClipId,
     savedClips,
     analysisResult,
@@ -326,6 +348,7 @@ export default function App() {
     });
 
     setSelectedFile(file);
+    setFallbackAudioBlob(clip.fallbackAudioBlob ?? null);
     setVideoDuration(clip.duration);
     setLoopRange(clip.loopRange);
     setPlaybackRate(clip.playbackRate);
@@ -335,6 +358,11 @@ export default function App() {
     setSentBytes(null);
     setAnalysisError(null);
     setTrimError(null);
+    setAudioWarning(
+      clip.fallbackAudioBlob
+        ? '이 클립은 별도 추출된 WAV 오디오와 함께 동기화되어 재생됩니다.'
+        : null
+    );
     setSaveFeedback(`"${clip.title}" 클립을 불러왔습니다.`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
@@ -385,9 +413,16 @@ export default function App() {
           </div>
         )}
 
+        {audioWarning && (
+          <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs leading-relaxed text-amber-200">
+            {audioWarning}
+          </div>
+        )}
+
         {videoUrl && selectedFile && (
           <VideoPlayer
             videoUrl={videoUrl}
+            fallbackAudioUrl={fallbackAudioUrl}
             fileName={selectedFile.name}
             loopRange={loopRange}
             playbackRate={playbackRate}

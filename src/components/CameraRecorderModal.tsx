@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Camera, Circle, Square, Video, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Camera,
+  Circle,
+  Mic,
+  MicOff,
+  Square,
+  Video,
+  X
+} from 'lucide-react';
 import type { CameraResolutionPreset } from '../types';
 import { pickSupportedVideoRecorderMime } from '../utils/mediaProcessor';
 
@@ -45,12 +54,17 @@ export function CameraRecorderModal({
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const timerRef = useRef<number | null>(null);
+  const meterCtxRef = useRef<AudioContext | null>(null);
+  const meterRafRef = useRef<number | null>(null);
   const cancelledRef = useRef(false);
+  const hadMicSignalRef = useRef(false);
 
   const [preset, setPreset] = useState<CameraResolutionPreset>('360p');
   const [isInitializing, setIsInitializing] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [hasAudioTrack, setHasAudioTrack] = useState(true);
+  const [micLevel, setMicLevel] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const stopCameraResources = useCallback(() => {
@@ -58,6 +72,15 @@ export function CameraRecorderModal({
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
+    if (meterRafRef.current !== null) {
+      cancelAnimationFrame(meterRafRef.current);
+      meterRafRef.current = null;
+    }
+    if (meterCtxRef.current && meterCtxRef.current.state !== 'closed') {
+      void meterCtxRef.current.close().catch(() => undefined);
+    }
+    meterCtxRef.current = null;
+
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       try {
         recorderRef.current.stop();
@@ -79,6 +102,8 @@ export function CameraRecorderModal({
       setErrorMsg(null);
       setIsRecording(false);
       setElapsedSec(0);
+      setMicLevel(0);
+      hadMicSignalRef.current = false;
 
       if (
         typeof navigator === 'undefined' ||
@@ -108,6 +133,53 @@ export function CameraRecorderModal({
           }
         });
         streamRef.current = stream;
+
+        const audioTracks = stream.getAudioTracks();
+        const audioReady =
+          audioTracks.length > 0 &&
+          audioTracks.some((t) => t.readyState === 'live' && t.enabled);
+        setHasAudioTrack(audioReady);
+
+        // Visual mic level monitor so user can verify sound input before/while recording
+        if (audioReady) {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as Window & { webkitAudioContext?: typeof AudioContext })
+              .webkitAudioContext;
+          if (AudioCtx) {
+            try {
+              const ctx = new AudioCtx();
+              meterCtxRef.current = ctx;
+              if (ctx.state === 'suspended') {
+                await ctx.resume();
+              }
+              const src = ctx.createMediaStreamSource(stream);
+              const analyser = ctx.createAnalyser();
+              analyser.fftSize = 256;
+              src.connect(analyser);
+              const data = new Uint8Array(analyser.frequencyBinCount);
+
+              const updateMeter = () => {
+                if (!streamRef.current) return;
+                analyser.getByteTimeDomainData(data);
+                let peak = 0;
+                for (let i = 0; i < data.length; i++) {
+                  const v = Math.abs(data[i] - 128) / 128;
+                  if (v > peak) peak = v;
+                }
+                if (peak > 0.015) {
+                  hadMicSignalRef.current = true;
+                }
+                setMicLevel(Math.min(100, Math.round(peak * 220)));
+                meterRafRef.current = requestAnimationFrame(updateMeter);
+              };
+              meterRafRef.current = requestAnimationFrame(updateMeter);
+            } catch {
+              // Optional meter only
+            }
+          }
+        }
+
         if (previewVideoRef.current) {
           previewVideoRef.current.srcObject = stream;
           await previewVideoRef.current.play().catch(() => undefined);
@@ -151,6 +223,7 @@ export function CameraRecorderModal({
     const mimeType = pickSupportedVideoRecorderMime();
     const cfg = PRESET_CONFIG[preset];
     chunksRef.current = [];
+    hadMicSignalRef.current = false;
 
     try {
       const recorder = new MediaRecorder(stream, {
@@ -268,7 +341,7 @@ export function CameraRecorderModal({
 
           {isInitializing && (
             <div className="absolute inset-0 flex items-center justify-center bg-black/70 text-xs text-slate-300">
-              카메라를 준비하고 있습니다...
+              카메라와 마이크를 준비하고 있습니다...
             </div>
           )}
 
@@ -279,6 +352,33 @@ export function CameraRecorderModal({
               <span className="text-[10px] font-normal text-rose-100">(권장 15초 이하)</span>
             </div>
           )}
+
+          {/* Live Mic Meter Badge */}
+          {!isInitializing && !errorMsg && (
+            <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between rounded-xl bg-black/65 px-3 py-1.5 text-[11px] backdrop-blur-sm">
+              <div className="flex items-center gap-1.5">
+                {hasAudioTrack ? (
+                  <>
+                    <Mic className="h-3.5 w-3.5 text-emerald-400" />
+                    <span className="text-slate-200">마이크 입력</span>
+                  </>
+                ) : (
+                  <>
+                    <MicOff className="h-3.5 w-3.5 text-rose-400" />
+                    <span className="text-rose-200">마이크 미연결 (무음 주의)</span>
+                  </>
+                )}
+              </div>
+              {hasAudioTrack && (
+                <div className="h-2 w-24 overflow-hidden rounded-full bg-slate-700">
+                  <div
+                    className="h-full bg-emerald-400 transition-[width] duration-75"
+                    style={{ width: `${micLevel}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="space-y-3 p-4">
@@ -286,6 +386,12 @@ export function CameraRecorderModal({
             <div className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs leading-relaxed text-rose-200">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
               <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {!hasAudioTrack && !errorMsg && !isInitializing && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+              마이크 트랙이 감지되지 않았습니다. 브라우저 마이크 권한을 확인하거나 &quot;기본 카메라&quot; 버튼을 이용해 주세요.
             </div>
           )}
 
@@ -346,7 +452,7 @@ export function CameraRecorderModal({
 
           <p className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
             <Camera className="h-3.5 w-3.5 text-cyan-400" />
-            <span>음성 중심 학습을 위해 저해상도·저용량으로 저장됩니다.</span>
+            <span>초록색 마이크 막대가 움직이는지 확인한 뒤 녹화하세요.</span>
           </p>
         </div>
       </div>

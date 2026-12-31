@@ -4,9 +4,19 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.1.1';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '1.1.1',
+    date: '2027-01-01',
+    changes: [
+      'Chrome/Android 환경에서 MediaRecorder 오디오 누락 방지를 위해 WebM(VP8/Opus) 우선 선택으로 코덱 순서 개선 (Safari는 MP4 유지)',
+      'A-B 구간 잘라내기 시 DOM 마운트 및 재생 후 녹화 시작, AnalyserNode 오디오 검증 및 무음 시 별도 WAV 오디오 자동 연결 보강',
+      '저해상도 촬영 모달에 실시간 마이크 입력 레벨 미터 추가',
+      '새 영상이나 보관함 클립을 불러올 때 플레이어 음소거(Mute) 상태 자동 초기화'
+    ]
+  },
   {
     version: '1.1.0',
     date: '2027-01-01',

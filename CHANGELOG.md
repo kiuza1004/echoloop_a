@@ -2,6 +2,13 @@
 
 All notable changes to **ClipHear-Cam** will be documented in this file.
 
+## [1.1.1] - 2027-01-01
+### Fixed
+- **오디오 무음 현상 해결 (`pickSupportedVideoRecorderMime`)**: Chrome/Android 등에서 MP4 인코더가 오디오 트랙을 누락하는 문제를 막기 위해 Apple WebKit(Safari) 외 브라우저에서는 `video/webm;codecs=vp8,opus`를 우선 선택하도록 수정.
+- **구간 잘라내기 오디오 캡처 안정화 (`trimAndCompressVideo`)**: 숨김 DOM 마운트, 재생 시작 후 녹화 개시, `AnalyserNode` 실음향 검증 적용 및 인코더가 오디오를 누락할 경우 해당 구간의 `WAV` 오디오를 자동 추출해 동기화 재생·저장·AI 분석에 활용하도록 보강.
+- **촬영 모달 마이크 모니터링**: `CameraRecorderModal`에 실시간 마이크 트랙 상태 및 입력 레벨 미터 추가.
+- **음소거 상태 초기화**: `VideoPlayer`에서 다른 영상이나 보관함 클립 전환 시 음소거 상태를 자동으로 해제.
+
 ## [1.1.0] - 2027-01-01
 ### Added
 - **앱 내 저해상도 촬영 모드 (`CameraRecorderModal`)**: `360p` / `480p` 해상도와 낮은 비트레이트로 바로 촬영해 15초 기준 약 1~2MB로 가볍게 저장.
