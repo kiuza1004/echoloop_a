@@ -1,4 +1,11 @@
-import type { AnalysisResult, GeminiModelId, LanguageOption } from '../types';
+import type {
+  AnalysisMode,
+  AnalysisResult,
+  GeminiModelId,
+  LanguageOption,
+  LoopRange
+} from '../types';
+import { extractAudioWav } from './mediaProcessor';
 import { fileToBase64, MAX_INLINE_VIDEO_BYTES } from './video';
 
 export type GeminiErrorCode =
@@ -139,7 +146,15 @@ interface AnalyzeClipParams {
   apiKey: string;
   language: LanguageOption;
   model: GeminiModelId;
+  loopRange?: LoopRange;
+  preferAudioOnly?: boolean;
   signal?: AbortSignal;
+}
+
+export interface AnalyzeClipResponse {
+  result: AnalysisResult;
+  mode: AnalysisMode;
+  sentBytes: number;
 }
 
 export async function analyzeVideoClip({
@@ -147,21 +162,52 @@ export async function analyzeVideoClip({
   apiKey,
   language,
   model,
+  loopRange,
+  preferAudioOnly = false,
   signal
-}: AnalyzeClipParams): Promise<AnalysisResult> {
+}: AnalyzeClipParams): Promise<AnalyzeClipResponse> {
   const trimmedKey = apiKey.trim();
   if (!trimmedKey) {
     throw new GeminiApiError('MISSING_API_KEY', 'Gemini API 키를 먼저 설정해 주세요.');
   }
 
-  if (file.size > MAX_INLINE_VIDEO_BYTES) {
-    throw new GeminiApiError(
-      'PAYLOAD_TOO_LARGE',
-      '영상 용량이 약 14.5MB를 초과하여 브라우저 직접 전송(Base64 제한 20MB)을 넘습니다. 15초 이하의 더 짧은 영상으로 촬영해 주세요.'
-    );
-  }
+  const hasLoopSlice =
+    loopRange?.start !== null &&
+    loopRange?.start !== undefined &&
+    loopRange?.end !== null &&
+    loopRange?.end !== undefined &&
+    loopRange.end > loopRange.start;
 
-  const { base64, mimeType } = await fileToBase64(file);
+  const shouldUseAudio = preferAudioOnly || file.size > MAX_INLINE_VIDEO_BYTES;
+
+  let base64: string;
+  let mimeType: string;
+  let mode: AnalysisMode;
+  let sentBytes: number;
+
+  if (shouldUseAudio) {
+    const extracted = await extractAudioWav(
+      file,
+      hasLoopSlice ? loopRange?.start : null,
+      hasLoopSlice ? loopRange?.end : null
+    );
+    if (extracted.wavBytes > MAX_INLINE_VIDEO_BYTES) {
+      throw new GeminiApiError(
+        'PAYLOAD_TOO_LARGE',
+        '오디오 추출 용량도 14.5MB를 초과합니다. [시작점 A]와 [종료점 B]를 지정해 짧은 구간만 분석하거나 [A-B 구간 잘라내기]를 먼저 실행해 주세요.'
+      );
+    }
+    base64 = extracted.base64;
+    mimeType = extracted.mimeType;
+    mode = 'audio';
+    sentBytes = extracted.wavBytes;
+  } else {
+    const encoded = await fileToBase64(file);
+    base64 = encoded.base64;
+    mimeType = encoded.mimeType;
+    mode = 'video';
+    sentBytes = file.size;
+  }
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
     model
@@ -289,5 +335,9 @@ export async function analyzeVideoClip({
     );
   }
 
-  return parseGeminiJsonResponse(rawText);
+  return {
+    result: parseGeminiJsonResponse(rawText),
+    mode,
+    sentBytes
+  };
 }

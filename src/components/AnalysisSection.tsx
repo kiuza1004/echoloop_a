@@ -1,24 +1,32 @@
 import { useState } from 'react';
 import {
   AlertCircle,
+  AudioLines,
   Check,
   Copy,
   Ear,
+  Film,
   Lightbulb,
   Loader2,
   Settings,
   Sparkles,
   X
 } from 'lucide-react';
-import type { AnalysisResult } from '../types';
+import type { AnalysisMode, AnalysisResult, LoopRange } from '../types';
 import type { GeminiErrorCode } from '../utils/gemini';
+import { formatFileSize, MAX_INLINE_VIDEO_BYTES } from '../utils/video';
 
 interface AnalysisSectionProps {
   hasVideo: boolean;
+  fileSizeBytes: number;
+  loopRange: LoopRange;
+  preferAudioOnly: boolean;
   isAnalyzing: boolean;
   result: AnalysisResult | null;
+  analysisMode: AnalysisMode | null;
+  sentBytes: number | null;
   error: { message: string; code?: GeminiErrorCode } | null;
-  isPayloadTooLarge: boolean;
+  onTogglePreferAudioOnly: (next: boolean) => void;
   onAnalyze: () => void;
   onCancel: () => void;
   onOpenSettings: () => void;
@@ -32,10 +40,15 @@ function formatLanguageLabel(lang: string): string {
 
 export function AnalysisSection({
   hasVideo,
+  fileSizeBytes,
+  loopRange,
+  preferAudioOnly,
   isAnalyzing,
   result,
+  analysisMode,
+  sentBytes,
   error,
-  isPayloadTooLarge,
+  onTogglePreferAudioOnly,
   onAnalyze,
   onCancel,
   onOpenSettings
@@ -65,6 +78,12 @@ export function AnalysisSection({
     return null;
   }
 
+  const isOverInlineVideoLimit = fileSizeBytes > MAX_INLINE_VIDEO_BYTES;
+  const hasLoopSlice =
+    loopRange.start !== null &&
+    loopRange.end !== null &&
+    loopRange.end > loopRange.start;
+
   return (
     <section className="space-y-3">
       {/* Primary AI Analyze Action */}
@@ -73,11 +92,16 @@ export function AnalysisSection({
           <button
             type="button"
             onClick={onAnalyze}
-            disabled={isPayloadTooLarge}
-            className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-500 via-cyan-500 to-teal-400 px-5 py-3.5 text-sm font-bold text-slate-950 shadow-lg shadow-cyan-500/20 transition hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
+            className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-500 via-cyan-500 to-teal-400 px-5 py-3.5 text-sm font-bold text-slate-950 shadow-lg shadow-cyan-500/20 transition hover:brightness-110 active:scale-[0.99]"
           >
             <Sparkles className="h-4 w-4" />
-            <span>AI 음절/뜻 분석</span>
+            <span>
+              {isOverInlineVideoLimit || preferAudioOnly
+                ? hasLoopSlice
+                  ? 'A-B 구간 오디오로 AI 분석'
+                  : '오디오 추출 AI 음절/뜻 분석'
+                : 'AI 음절/뜻 분석'}
+            </span>
           </button>
         ) : (
           <div className="flex items-center justify-between gap-3 rounded-2xl border border-cyan-500/30 bg-surface-900 px-4 py-3.5">
@@ -88,7 +112,9 @@ export function AnalysisSection({
                   Gemini AI가 대사와 연음을 분석 중입니다...
                 </p>
                 <p className="text-[11px] text-slate-400">
-                  영상 길이에 따라 몇 초 정도 걸릴 수 있습니다.
+                  {isOverInlineVideoLimit || preferAudioOnly
+                    ? '오디오만 추출해 빠르게 분석하고 있습니다.'
+                    : '영상 길이에 따라 몇 초 정도 걸릴 수 있습니다.'}
                 </p>
               </div>
             </div>
@@ -104,9 +130,25 @@ export function AnalysisSection({
           </div>
         )}
 
-        <p className="text-center text-[11px] text-slate-400">
-          ※ 정확한 음성 인식을 위해 <strong className="text-slate-300">15초 이하의 짧은 영상</strong>을 권장합니다.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-400">
+          <span>
+            {isOverInlineVideoLimit
+              ? `※ 14.5MB 초과 → ${hasLoopSlice ? 'A-B 구간 ' : ''}오디오(WAV)만 자동 추출 전송`
+              : '※ 15초 이하의 짧은 영상 권장 (저해상도 촬영/구간 자르기 활용 가능)'}
+          </span>
+
+          {!isOverInlineVideoLimit && (
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-300">
+              <input
+                type="checkbox"
+                checked={preferAudioOnly}
+                onChange={(e) => onTogglePreferAudioOnly(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-600 bg-surface-900 accent-cyan-500"
+              />
+              <span>{hasLoopSlice ? 'A-B 오디오만 빠르게 분석' : '오디오만 추출 분석'}</span>
+            </label>
+          )}
+        </div>
       </div>
 
       {/* Error Box */}
@@ -135,12 +177,22 @@ export function AnalysisSection({
       {result && (
         <article className="space-y-4 rounded-2xl border border-slate-800 bg-surface-900/95 p-4 shadow-xl shadow-black/40 sm:p-5">
           {/* Header Row */}
-          <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="rounded-full bg-cyan-500/15 px-2.5 py-0.5 text-xs font-semibold text-cyan-300 ring-1 ring-cyan-400/30">
                 {formatLanguageLabel(result.language)}
               </span>
-              <span className="text-xs font-medium text-slate-400">AI 분석 결과</span>
+              {analysisMode && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
+                  {analysisMode === 'audio' ? (
+                    <AudioLines className="h-3 w-3 text-indigo-300" />
+                  ) : (
+                    <Film className="h-3 w-3 text-cyan-300" />
+                  )}
+                  {analysisMode === 'audio' ? '오디오 추출' : '영상 분석'}
+                  {sentBytes ? ` · ${formatFileSize(sentBytes)}` : ''}
+                </span>
+              )}
             </div>
 
             <button

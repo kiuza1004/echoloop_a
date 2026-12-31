@@ -1,31 +1,77 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnalysisSection } from './components/AnalysisSection';
+import { CameraRecorderModal } from './components/CameraRecorderModal';
+import { GuideModal } from './components/GuideModal';
 import { Header } from './components/Header';
+import { SavedClipsSection } from './components/SavedClipsSection';
 import { SettingsModal } from './components/SettingsModal';
 import { VideoInputBar } from './components/VideoInputBar';
 import { VideoPlayer } from './components/VideoPlayer';
-import type { AnalysisResult, GeminiSettings, VideoMeta } from './types';
+import type {
+  AnalysisMode,
+  AnalysisResult,
+  GeminiSettings,
+  LoopRange,
+  PlaybackSpeed,
+  SavedClip,
+  VideoMeta
+} from './types';
 import { analyzeVideoClip, GeminiApiError, type GeminiErrorCode } from './utils/gemini';
+import {
+  deleteSavedClip,
+  listSavedClips,
+  saveClipToLibrary
+} from './utils/libraryDb';
+import {
+  canTrimVideoInBrowser,
+  trimAndCompressVideo
+} from './utils/mediaProcessor';
 import { loadSettings, saveSettings } from './utils/storage';
-import { MAX_INLINE_VIDEO_BYTES } from './utils/video';
+import { inferVideoMimeType } from './utils/video';
 
 export default function App() {
   const [settings, setSettings] = useState<GeminiSettings>(() => loadSettings());
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
+  const [isGuideOpen, setIsGuideOpen] = useState(false);
+  const [isLowResCameraOpen, setIsLowResCameraOpen] = useState(false);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoDuration, setVideoDuration] = useState<number | null>(null);
+  const [loopRange, setLoopRange] = useState<LoopRange>({ start: null, end: null });
+  const [playbackRate, setPlaybackRate] = useState<PlaybackSpeed>(1.0);
 
+  const [isTrimming, setIsTrimming] = useState(false);
+  const [trimProgress, setTrimProgress] = useState(0);
+  const [trimError, setTrimError] = useState<string | null>(null);
+
+  const [preferAudioOnly, setPreferAudioOnly] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
+  const [analysisMode, setAnalysisMode] = useState<AnalysisMode | null>(null);
+  const [sentBytes, setSentBytes] = useState<number | null>(null);
   const [analysisError, setAnalysisError] = useState<{
     message: string;
     code?: GeminiErrorCode;
   } | null>(null);
 
+  const [savedClips, setSavedClips] = useState<SavedClip[]>([]);
+  const [activeSavedClipId, setActiveSavedClipId] = useState<string | null>(null);
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+
   const abortControllerRef = useRef<AbortController | null>(null);
+  const trimAbortRef = useRef<AbortController | null>(null);
+  const canTrim = useMemo(() => canTrimVideoInBrowser(), []);
+
+  // Load saved clips from IndexedDB on mount
+  useEffect(() => {
+    void listSavedClips()
+      .then(setSavedClips)
+      .catch(() => {
+        // IndexedDB unavailable in restricted mode
+      });
+  }, []);
 
   // StrictMode-safe object URL lifecycle (zero server upload, client-memory only)
   useEffect(() => {
@@ -42,10 +88,11 @@ export default function App() {
     };
   }, [selectedFile]);
 
-  // Cancel any pending API request on unmount
+  // Cancel pending async tasks on unmount
   useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
+      trimAbortRef.current?.abort();
     };
   }, []);
 
@@ -63,12 +110,23 @@ export default function App() {
   const handleSelectFile = useCallback((file: File) => {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    trimAbortRef.current?.abort();
+    trimAbortRef.current = null;
 
     setSelectedFile(file);
     setVideoDuration(null);
+    setLoopRange({ start: null, end: null });
+    setPlaybackRate(1.0);
+    setActiveSavedClipId(null);
+    setIsTrimming(false);
+    setTrimProgress(0);
+    setTrimError(null);
     setIsAnalyzing(false);
     setAnalysisResult(null);
+    setAnalysisMode(null);
+    setSentBytes(null);
     setAnalysisError(null);
+    setSaveFeedback(null);
   }, []);
 
   const handleOpenSettings = useCallback((notice: string | null = null) => {
@@ -109,14 +167,18 @@ export default function App() {
     setAnalysisError(null);
 
     try {
-      const result = await analyzeVideoClip({
+      const response = await analyzeVideoClip({
         file: selectedFile,
         apiKey: settings.apiKey,
         language: settings.language,
         model: settings.model,
+        loopRange,
+        preferAudioOnly,
         signal: controller.signal
       });
-      setAnalysisResult(result);
+      setAnalysisResult(response.result);
+      setAnalysisMode(response.mode);
+      setSentBytes(response.sentBytes);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
@@ -140,33 +202,231 @@ export default function App() {
       }
       setIsAnalyzing(false);
     }
-  }, [selectedFile, settings, handleOpenSettings]);
+  }, [selectedFile, settings, loopRange, preferAudioOnly, handleOpenSettings]);
 
-  const isPayloadTooLarge = selectedFile ? selectedFile.size > MAX_INLINE_VIDEO_BYTES : false;
+  const handleTrimToLoop = useCallback(async () => {
+    if (!selectedFile || loopRange.start === null || loopRange.end === null) return;
+
+    trimAbortRef.current?.abort();
+    const controller = new AbortController();
+    trimAbortRef.current = controller;
+
+    setIsTrimming(true);
+    setTrimProgress(0);
+    setTrimError(null);
+
+    try {
+      const trimmedFile = await trimAndCompressVideo({
+        file: selectedFile,
+        startSec: loopRange.start,
+        endSec: loopRange.end,
+        preset: '360p',
+        onProgress: setTrimProgress,
+        signal: controller.signal
+      });
+
+      setSelectedFile(trimmedFile);
+      setVideoDuration(null);
+      setLoopRange({ start: null, end: null });
+      setActiveSavedClipId(null);
+      setAnalysisResult(null);
+      setAnalysisMode(null);
+      setSentBytes(null);
+      setAnalysisError(null);
+      setSaveFeedback('A-B 구간만 잘라내어 저해상도(360p)로 압축했습니다.');
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      setTrimError(
+        err instanceof Error
+          ? err.message
+          : '구간 잘라내기에 실패했습니다. [AI 음절/뜻 분석] 시 A-B 오디오 추출을 이용해 보세요.'
+      );
+    } finally {
+      if (trimAbortRef.current === controller) {
+        trimAbortRef.current = null;
+      }
+      setIsTrimming(false);
+    }
+  }, [selectedFile, loopRange]);
+
+  const handleCancelTrim = useCallback(() => {
+    trimAbortRef.current?.abort();
+    trimAbortRef.current = null;
+    setIsTrimming(false);
+  }, []);
+
+  const handleSaveToLibrary = useCallback(async () => {
+    if (!selectedFile) return;
+
+    const id =
+      activeSavedClipId ??
+      (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `clip-${Date.now()}`);
+
+    const existing = activeSavedClipId
+      ? savedClips.find((item) => item.id === activeSavedClipId)
+      : undefined;
+
+    const defaultTitle =
+      analysisResult?.original && analysisResult.original !== '(인식된 원문 없음)'
+        ? analysisResult.original.slice(0, 42)
+        : selectedFile.name.replace(/\.[^/.]+$/, '');
+
+    const clip: SavedClip = {
+      id,
+      title: existing?.title && !analysisResult ? existing.title : defaultTitle,
+      fileName: selectedFile.name || 'cliphear.mp4',
+      mimeType: inferVideoMimeType(selectedFile),
+      sizeBytes: selectedFile.size,
+      duration: videoDuration,
+      blob: selectedFile,
+      loopRange,
+      playbackRate,
+      analysisResult,
+      createdAt: existing?.createdAt ?? Date.now()
+    };
+
+    try {
+      await saveClipToLibrary(clip);
+      const updated = await listSavedClips();
+      setSavedClips(updated);
+      setActiveSavedClipId(id);
+      setSaveFeedback(
+        existing
+          ? '보관함 항목(구간·배속·분석 결과)이 업데이트되었습니다.'
+          : '내 학습 보관함에 저장되었습니다. 언제든 다시 꺼내 반복할 수 있습니다.'
+      );
+    } catch (err) {
+      setSaveFeedback(
+        err instanceof Error ? err.message : '보관함에 저장하지 못했습니다.'
+      );
+    }
+  }, [
+    selectedFile,
+    activeSavedClipId,
+    savedClips,
+    analysisResult,
+    videoDuration,
+    loopRange,
+    playbackRate
+  ]);
+
+  const handleLoadSavedClip = useCallback((clip: SavedClip) => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    trimAbortRef.current?.abort();
+    trimAbortRef.current = null;
+
+    const file = new File([clip.blob], clip.fileName, {
+      type: clip.mimeType || clip.blob.type || 'video/mp4',
+      lastModified: clip.createdAt
+    });
+
+    setSelectedFile(file);
+    setVideoDuration(clip.duration);
+    setLoopRange(clip.loopRange);
+    setPlaybackRate(clip.playbackRate);
+    setActiveSavedClipId(clip.id);
+    setAnalysisResult(clip.analysisResult);
+    setAnalysisMode(null);
+    setSentBytes(null);
+    setAnalysisError(null);
+    setTrimError(null);
+    setSaveFeedback(`"${clip.title}" 클립을 불러왔습니다.`);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleDeleteSavedClip = useCallback(
+    async (id: string) => {
+      try {
+        await deleteSavedClip(id);
+        setSavedClips((prev) => prev.filter((item) => item.id !== id));
+        if (activeSavedClipId === id) {
+          setActiveSavedClipId(null);
+        }
+      } catch {
+        // Ignore deletion errors
+      }
+    },
+    [activeSavedClipId]
+  );
+
+  const handleDownloadCurrent = useCallback(() => {
+    if (!selectedFile || !videoUrl) return;
+    const link = document.createElement('a');
+    link.href = videoUrl;
+    link.download = selectedFile.name || 'cliphear-cam.mp4';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }, [selectedFile, videoUrl]);
 
   return (
     <div className="min-h-screen bg-surface-950 text-slate-100">
       <Header
         hasApiKey={Boolean(settings.apiKey.trim())}
         onOpenSettings={() => handleOpenSettings(null)}
+        onOpenGuide={() => setIsGuideOpen(true)}
       />
 
       <main className="mx-auto flex max-w-2xl flex-col gap-4 px-4 pb-12 pt-4">
-        <VideoInputBar videoMeta={videoMeta} onSelectFile={handleSelectFile} />
+        <VideoInputBar
+          videoMeta={videoMeta}
+          onSelectFile={handleSelectFile}
+          onOpenLowResCamera={() => setIsLowResCameraOpen(true)}
+        />
 
-        {videoUrl && (
-          <VideoPlayer videoUrl={videoUrl} onDurationDetected={setVideoDuration} />
+        {saveFeedback && (
+          <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-200">
+            {saveFeedback}
+          </div>
+        )}
+
+        {videoUrl && selectedFile && (
+          <VideoPlayer
+            videoUrl={videoUrl}
+            fileName={selectedFile.name}
+            loopRange={loopRange}
+            playbackRate={playbackRate}
+            isTrimming={isTrimming}
+            trimProgress={trimProgress}
+            trimError={trimError}
+            canTrim={canTrim}
+            isSavedToLibrary={Boolean(activeSavedClipId)}
+            onLoopRangeChange={setLoopRange}
+            onPlaybackRateChange={setPlaybackRate}
+            onDurationDetected={setVideoDuration}
+            onTrimToLoop={() => void handleTrimToLoop()}
+            onCancelTrim={handleCancelTrim}
+            onSaveToLibrary={() => void handleSaveToLibrary()}
+            onDownloadCurrent={handleDownloadCurrent}
+          />
         )}
 
         <AnalysisSection
           hasVideo={Boolean(selectedFile && videoUrl)}
+          fileSizeBytes={selectedFile?.size ?? 0}
+          loopRange={loopRange}
+          preferAudioOnly={preferAudioOnly}
           isAnalyzing={isAnalyzing}
           result={analysisResult}
+          analysisMode={analysisMode}
+          sentBytes={sentBytes}
           error={analysisError}
-          isPayloadTooLarge={isPayloadTooLarge}
+          onTogglePreferAudioOnly={setPreferAudioOnly}
           onAnalyze={() => void handleAnalyze()}
           onCancel={handleCancelAnalysis}
           onOpenSettings={() => handleOpenSettings(null)}
+        />
+
+        <SavedClipsSection
+          clips={savedClips}
+          activeClipId={activeSavedClipId}
+          onLoadClip={handleLoadSavedClip}
+          onDeleteClip={(id) => void handleDeleteSavedClip(id)}
         />
       </main>
 
@@ -179,6 +439,14 @@ export default function App() {
           setIsSettingsOpen(false);
           setSettingsNotice(null);
         }}
+      />
+
+      <GuideModal isOpen={isGuideOpen} onClose={() => setIsGuideOpen(false)} />
+
+      <CameraRecorderModal
+        isOpen={isLowResCameraOpen}
+        onRecorded={handleSelectFile}
+        onClose={() => setIsLowResCameraOpen(false)}
       />
     </div>
   );

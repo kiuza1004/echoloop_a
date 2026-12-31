@@ -7,6 +7,10 @@ export type GeminiModelId =
   | 'gemini-2.5-flash-lite'
   | 'gemini-2.0-flash';
 
+export type CameraResolutionPreset = '360p' | '480p';
+
+export type AnalysisMode = 'video' | 'audio';
+
 export interface GeminiSettings {
   apiKey: string;
   language: LanguageOption;
@@ -33,4 +37,18 @@ export interface VideoMeta {
   name: string;
   sizeBytes: number;
   duration: number | null;
+}
+
+export interface SavedClip {
+  id: string;
+  title: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  duration: number | null;
+  blob: Blob;
+  loopRange: LoopRange;
+  playbackRate: PlaybackSpeed;
+  analysisResult: AnalysisResult | null;
+  createdAt: number;
 }

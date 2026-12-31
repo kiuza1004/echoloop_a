@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { AlertTriangle, Camera, Film, FolderOpen, Info } from 'lucide-react';
+import { AlertTriangle, Camera, Film, FolderOpen, Info, Video } from 'lucide-react';
 import type { VideoMeta } from '../types';
 import {
   formatFileSize,
@@ -11,15 +11,19 @@ import {
 interface VideoInputBarProps {
   videoMeta: VideoMeta | null;
   onSelectFile: (file: File) => void;
+  onOpenLowResCamera: () => void;
 }
 
-export function VideoInputBar({ videoMeta, onSelectFile }: VideoInputBarProps) {
+export function VideoInputBar({
+  videoMeta,
+  onSelectFile,
+  onOpenLowResCamera
+}: VideoInputBarProps) {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    // Reset input so choosing the same clip again still fires onChange
     event.target.value = '';
     if (!file) return;
     onSelectFile(file);
@@ -35,7 +39,6 @@ export function VideoInputBar({ videoMeta, onSelectFile }: VideoInputBarProps) {
 
   return (
     <section className="space-y-2.5">
-      {/* Hidden native inputs: one forces rear camera, one opens gallery/files */}
       <input
         ref={cameraInputRef}
         type="file"
@@ -55,39 +58,50 @@ export function VideoInputBar({ videoMeta, onSelectFile }: VideoInputBarProps) {
       {!videoMeta ? (
         <div className="rounded-2xl border border-dashed border-slate-700/90 bg-surface-900/80 p-5 text-center shadow-lg shadow-black/30">
           <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-cyan-500/15 text-cyan-400 ring-1 ring-cyan-400/25">
-            <Camera className="h-6 w-6" />
+            <Video className="h-6 w-6" />
           </div>
           <h2 className="text-base font-semibold text-slate-100">
-            놓친 대사 화면을 바로 찍어 보세요
+            놓친 대사를 가볍게 찍고 반복해 보세요
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-slate-400">
-            영상은 서버에 저장되지 않고 기기 메모리에서만 재생되며,
-            <br className="hidden sm:inline" /> AI 분석 시에만 Gemini API로 직접 전송됩니다.
+            음성 학습에 최적화된 <strong>저해상도(360p/480p)</strong>로 바로 녹화하거나,
+            <br className="hidden sm:inline" /> 기기의 기존 영상을 불러와 구간별로 잘라낼 수 있습니다.
           </p>
 
-          <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div className="mt-4 space-y-2">
             <button
               type="button"
-              onClick={() => cameraInputRef.current?.click()}
-              className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-500 px-4 py-3 text-sm font-semibold text-slate-950 shadow-md shadow-cyan-500/20 transition hover:brightness-110 active:scale-[0.98]"
+              onClick={onOpenLowResCamera}
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-500 px-4 py-3 text-sm font-bold text-slate-950 shadow-md shadow-cyan-500/20 transition hover:brightness-110 active:scale-[0.98]"
             >
-              <Camera className="h-4 w-4" />
-              <span>카메라로 바로 촬영</span>
+              <Video className="h-4 w-4" />
+              <span>저해상도 빠른 촬영 (360p/480p 추천)</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => galleryInputRef.current?.click()}
-              className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-slate-700 bg-surface-800 px-4 py-3 text-sm font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-surface-700 active:scale-[0.98]"
-            >
-              <FolderOpen className="h-4 w-4 text-cyan-400" />
-              <span>갤러리에서 불러오기</span>
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => cameraInputRef.current?.click()}
+                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-surface-800 px-3 py-2.5 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-surface-700 active:scale-[0.98]"
+              >
+                <Camera className="h-4 w-4 text-cyan-400" />
+                <span>기본 카메라</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => galleryInputRef.current?.click()}
+                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-surface-800 px-3 py-2.5 text-xs font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-surface-700 active:scale-[0.98]"
+              >
+                <FolderOpen className="h-4 w-4 text-cyan-400" />
+                <span>갤러리 불러오기</span>
+              </button>
+            </div>
           </div>
 
           <div className="mt-3.5 inline-flex items-center gap-1.5 rounded-full bg-surface-800/90 px-3 py-1 text-[11px] text-slate-300 ring-1 ring-slate-700/70">
             <Info className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
-            <span>15초 이하의 짧은 영상 권장 (모바일 고화질 14.5MB 이하)</span>
+            <span>15초 이하 권장 · 대용량 영상은 오디오 자동 추출 지원</span>
           </div>
         </div>
       ) : (
@@ -106,22 +120,30 @@ export function VideoInputBar({ videoMeta, onSelectFile }: VideoInputBarProps) {
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onOpenLowResCamera}
+                className="flex items-center gap-1 rounded-lg bg-cyan-500/15 px-2.5 py-1.5 text-xs font-medium text-cyan-300 ring-1 ring-cyan-500/30 transition hover:bg-cyan-500/25 active:scale-[0.98]"
+              >
+                <Video className="h-3.5 w-3.5" />
+                <span>저해상도 촬영</span>
+              </button>
               <button
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
-                className="flex items-center gap-1 rounded-lg bg-cyan-500/15 px-2.5 py-1.5 text-xs font-medium text-cyan-300 ring-1 ring-cyan-500/30 transition hover:bg-cyan-500/25 active:scale-[0.98]"
+                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-surface-800 px-2 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-surface-700 active:scale-[0.98]"
               >
                 <Camera className="h-3.5 w-3.5" />
-                <span>다시 촬영</span>
+                <span>카메라</span>
               </button>
               <button
                 type="button"
                 onClick={() => galleryInputRef.current?.click()}
-                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-surface-800 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-surface-700 active:scale-[0.98]"
+                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-surface-800 px-2 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-surface-700 active:scale-[0.98]"
               >
                 <FolderOpen className="h-3.5 w-3.5" />
-                <span>파일 변경</span>
+                <span>파일</span>
               </button>
             </div>
           </div>
@@ -130,15 +152,15 @@ export function VideoInputBar({ videoMeta, onSelectFile }: VideoInputBarProps) {
             <div
               className={`mt-2.5 flex items-start gap-2 rounded-xl px-3 py-2 text-[11px] leading-relaxed ${
                 isSizeOverLimit
-                  ? 'bg-rose-500/10 text-rose-200 ring-1 ring-rose-500/30'
+                  ? 'bg-indigo-500/10 text-indigo-200 ring-1 ring-indigo-500/30'
                   : 'bg-amber-500/10 text-amber-200 ring-1 ring-amber-500/30'
               }`}
             >
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>
                 {isSizeOverLimit
-                  ? '파일 용량이 14.5MB를 초과하여 플레이어 반복 재생은 가능하지만 Base64 AI 분석 요청이 제한됩니다. 15초 이하의 짧은 클립으로 다시 촬영해 주세요.'
-                  : '영상이 길거나 용량이 큽니다. 원활한 AI 분석을 위해 15초 이하의 짧은 영상을 권장합니다.'}
+                  ? '14.5MB를 초과하는 대용량 영상입니다. [A-B 구간 잘라내기]로 용량을 줄이거나, 그대로 [AI 음절/뜻 분석]을 누르면 오디오만 자동 추출해 분석합니다.'
+                  : '영상이 길거나 용량이 큰 편입니다. [시작점 A]~[종료점 B] 지정 후 [A-B 구간 잘라내기]를 누르면 필요한 부분만 가볍게 남길 수 있습니다.'}
               </span>
             </div>
           )}

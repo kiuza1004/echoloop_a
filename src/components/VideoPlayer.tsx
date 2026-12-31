@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Bookmark,
+  Check,
+  Download,
   Gauge,
+  Loader2,
   Pause,
   Play,
   Repeat,
   RotateCcw,
+  Scissors,
   Volume2,
   VolumeX,
+  X,
   XCircle
 } from 'lucide-react';
 import type { LoopRange, PlaybackSpeed } from '../types';
@@ -17,20 +23,49 @@ const MIN_LOOP_GAP_SEC = 0.15;
 
 interface VideoPlayerProps {
   videoUrl: string;
+  fileName: string;
+  loopRange: LoopRange;
+  playbackRate: PlaybackSpeed;
+  isTrimming: boolean;
+  trimProgress: number;
+  trimError: string | null;
+  canTrim: boolean;
+  isSavedToLibrary: boolean;
+  onLoopRangeChange: (next: LoopRange) => void;
+  onPlaybackRateChange: (speed: PlaybackSpeed) => void;
   onDurationDetected: (duration: number) => void;
+  onTrimToLoop: () => void;
+  onCancelTrim: () => void;
+  onSaveToLibrary: () => void;
+  onDownloadCurrent: () => void;
 }
 
-export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) {
+export function VideoPlayer({
+  videoUrl,
+  fileName,
+  loopRange,
+  playbackRate,
+  isTrimming,
+  trimProgress,
+  trimError,
+  canTrim,
+  isSavedToLibrary,
+  onLoopRangeChange,
+  onPlaybackRateChange,
+  onDurationDetected,
+  onTrimToLoop,
+  onCancelTrim,
+  onSaveToLibrary,
+  onDownloadCurrent
+}: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const rafRef = useRef<number | null>(null);
-  const loopRef = useRef<LoopRange>({ start: null, end: null });
+  const loopRef = useRef<LoopRange>(loopRange);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [playbackRate, setPlaybackRate] = useState<PlaybackSpeed>(1.0);
-  const [loopRange, setLoopRange] = useState<LoopRange>({ start: null, end: null });
   const [loopHint, setLoopHint] = useState<string | null>(null);
 
   loopRef.current = loopRange;
@@ -40,16 +75,13 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
     loopRange.end !== null &&
     loopRange.end > loopRange.start;
 
-  // Reset player state cleanly whenever a new clip is loaded
   useEffect(() => {
     setIsPlaying(false);
     setCurrentTime(0);
     setDuration(0);
-    setLoopRange({ start: null, end: null });
     setLoopHint(null);
   }, [videoUrl]);
 
-  // Enforce pitch preservation and speed rate across browsers (including iOS Safari)
   const syncPlaybackSettings = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -63,7 +95,6 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
     syncPlaybackSettings();
   }, [syncPlaybackSettings, videoUrl]);
 
-  // High-precision rAF loop for snappy 1~3s A-B loop playback
   useEffect(() => {
     if (!isPlaying) {
       if (rafRef.current !== null) {
@@ -120,7 +151,7 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
   }, [syncPlaybackSettings]);
 
   const handleSpeedSelect = (speed: PlaybackSpeed) => {
-    setPlaybackRate(speed);
+    onPlaybackRateChange(speed);
     const video = videoRef.current;
     if (video) {
       applyPitchPreservation(video);
@@ -155,12 +186,12 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
     setLoopHint(null);
 
     if (loopRange.end !== null && t >= loopRange.end - MIN_LOOP_GAP_SEC) {
-      setLoopRange({ start: t, end: null });
+      onLoopRangeChange({ start: t, end: null });
       setLoopHint('시작점 A가 재설정되었습니다. 종료점 B를 다시 눌러 주세요.');
       return;
     }
 
-    setLoopRange((prev) => ({ ...prev, start: t }));
+    onLoopRangeChange({ ...loopRange, start: t });
   };
 
   const handleSetPointB = () => {
@@ -173,7 +204,7 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
         setLoopHint('먼저 시작점 A를 지정하거나 0.2초 이후 시점에서 B를 눌러 주세요.');
         return;
       }
-      setLoopRange({ start: 0, end: t });
+      onLoopRangeChange({ start: 0, end: t });
       setLoopHint('시작점 A(0.0초)부터 자동 구간 반복을 시작합니다.');
       video.currentTime = 0;
       setCurrentTime(0);
@@ -188,7 +219,7 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
     }
 
     setLoopHint(null);
-    setLoopRange({ start: loopRange.start, end: t });
+    onLoopRangeChange({ start: loopRange.start, end: t });
     video.currentTime = loopRange.start;
     setCurrentTime(loopRange.start);
     syncPlaybackSettings();
@@ -196,7 +227,7 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
   };
 
   const handleClearLoop = () => {
-    setLoopRange({ start: null, end: null });
+    onLoopRangeChange({ start: null, end: null });
     setLoopHint(null);
   };
 
@@ -258,12 +289,10 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
 
         {/* Top Status Badges */}
         <div className="pointer-events-none absolute left-2.5 right-2.5 top-2.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-cyan-300 backdrop-blur-sm ring-1 ring-white/10">
-              <Gauge className="h-3 w-3" />
-              {playbackRate.toFixed(playbackRate === 1 || playbackRate === 0.5 || playbackRate === 0.7 ? 1 : 2)}x · 피치 유지
-            </span>
-          </div>
+          <span className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-cyan-300 backdrop-blur-sm ring-1 ring-white/10">
+            <Gauge className="h-3 w-3" />
+            {playbackRate.toFixed(playbackRate === 1 || playbackRate === 0.5 || playbackRate === 0.7 ? 1 : 2)}x · 피치 유지
+          </span>
 
           {isLoopActive && loopRange.start !== null && loopRange.end !== null && (
             <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/85 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">
@@ -291,7 +320,6 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
         {/* Custom Timeline Bar with A-B Loop Highlight */}
         <div className="space-y-1.5">
           <div className="relative flex h-6 items-center">
-            {/* Base track */}
             <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
               <div
                 className="h-full bg-slate-600 transition-[width] duration-75"
@@ -299,7 +327,6 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
               />
             </div>
 
-            {/* Highlighted A-B Segment */}
             {pointAPercent !== null && pointBPercent !== null && (
               <div
                 className="pointer-events-none absolute h-2 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-400"
@@ -310,7 +337,6 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
               />
             )}
 
-            {/* Point A Pin */}
             {pointAPercent !== null && (
               <div
                 className="pointer-events-none absolute top-0 flex -translate-x-1/2 flex-col items-center"
@@ -322,7 +348,6 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
               </div>
             )}
 
-            {/* Point B Pin */}
             {pointBPercent !== null && (
               <div
                 className="pointer-events-none absolute bottom-0 flex -translate-x-1/2 flex-col items-center"
@@ -412,11 +437,9 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
 
         {/* Speed Selector Row */}
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium text-slate-400">
-              재생 속도 (피치 유지 슬로우 모션)
-            </span>
-          </div>
+          <span className="block text-[11px] font-medium text-slate-400">
+            재생 속도 (피치 유지 슬로우 모션)
+          </span>
           <div className="grid grid-cols-4 gap-2">
             {SPEED_OPTIONS.map((speed) => {
               const active = playbackRate === speed;
@@ -440,11 +463,9 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
 
         {/* A-B Loop Control Row */}
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-medium text-slate-400">
-              A-B 구간 반복 (1~3초 집중 청취)
-            </span>
-          </div>
+          <span className="block text-[11px] font-medium text-slate-400">
+            A-B 구간 반복 (1~3초 집중 청취)
+          </span>
           <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
@@ -494,6 +515,87 @@ export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) 
           {loopHint && (
             <p className="rounded-lg bg-slate-800/80 px-2.5 py-1.5 text-[11px] text-cyan-200">
               {loopHint}
+            </p>
+          )}
+        </div>
+
+        {/* Trim & Save Action Bar */}
+        <div className="space-y-2 border-t border-slate-800/80 pt-3">
+          {isTrimming ? (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 py-2.5">
+              <div className="flex items-center gap-2 text-xs text-indigo-100">
+                <Loader2 className="h-4 w-4 animate-spin text-indigo-300" />
+                <span>A-B 구간 저해상도 자르기 중... ({trimProgress}%)</span>
+              </div>
+              <button
+                type="button"
+                onClick={onCancelTrim}
+                className="flex items-center gap-1 rounded-lg bg-surface-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-surface-700"
+              >
+                <X className="h-3 w-3" />
+                <span>취소</span>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <button
+                type="button"
+                disabled={!isLoopActive || !canTrim}
+                onClick={() => {
+                  const vid = videoRef.current;
+                  if (vid && !vid.paused) vid.pause();
+                  onTrimToLoop();
+                }}
+                title={
+                  !canTrim
+                    ? '현재 브라우저에서는 영상 자르기를 지원하지 않습니다'
+                    : isLoopActive
+                      ? '설정된 A-B 구간만 남기고 앞뒤를 잘라냅니다'
+                      : '먼저 시작점 A와 종료점 B를 지정하세요'
+                }
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/15 px-3 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25 active:scale-[0.98] disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-surface-800/50 disabled:text-slate-500"
+              >
+                <Scissors className="h-3.5 w-3.5" />
+                <span>A-B 구간 잘라내기</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onSaveToLibrary}
+                className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition active:scale-[0.98] ${
+                  isSavedToLibrary
+                    ? 'border border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                    : 'border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                }`}
+              >
+                {isSavedToLibrary ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    <span>보관함 업데이트</span>
+                  </>
+                ) : (
+                  <>
+                    <Bookmark className="h-3.5 w-3.5" />
+                    <span>보관함에 저장</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={onDownloadCurrent}
+                aria-label={`${fileName} 기기로 다운로드`}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-700/80 bg-surface-800 px-3 text-xs font-medium text-slate-200 transition hover:bg-surface-700 active:scale-[0.98]"
+              >
+                <Download className="h-3.5 w-3.5 text-slate-300" />
+                <span>파일 저장</span>
+              </button>
+            </div>
+          )}
+
+          {trimError && (
+            <p className="rounded-lg bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200 ring-1 ring-rose-500/30">
+              {trimError}
             </p>
           )}
         </div>
