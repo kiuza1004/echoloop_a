@@ -1,0 +1,503 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Gauge,
+  Pause,
+  Play,
+  Repeat,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+  XCircle
+} from 'lucide-react';
+import type { LoopRange, PlaybackSpeed } from '../types';
+import { applyPitchPreservation, formatTime } from '../utils/video';
+
+const SPEED_OPTIONS: PlaybackSpeed[] = [0.5, 0.7, 0.85, 1.0];
+const MIN_LOOP_GAP_SEC = 0.15;
+
+interface VideoPlayerProps {
+  videoUrl: string;
+  onDurationDetected: (duration: number) => void;
+}
+
+export function VideoPlayer({ videoUrl, onDurationDetected }: VideoPlayerProps) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const rafRef = useRef<number | null>(null);
+  const loopRef = useRef<LoopRange>({ start: null, end: null });
+
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState<PlaybackSpeed>(1.0);
+  const [loopRange, setLoopRange] = useState<LoopRange>({ start: null, end: null });
+  const [loopHint, setLoopHint] = useState<string | null>(null);
+
+  loopRef.current = loopRange;
+
+  const isLoopActive =
+    loopRange.start !== null &&
+    loopRange.end !== null &&
+    loopRange.end > loopRange.start;
+
+  // Reset player state cleanly whenever a new clip is loaded
+  useEffect(() => {
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setLoopRange({ start: null, end: null });
+    setLoopHint(null);
+  }, [videoUrl]);
+
+  // Enforce pitch preservation and speed rate across browsers (including iOS Safari)
+  const syncPlaybackSettings = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    applyPitchPreservation(video);
+    if (video.playbackRate !== playbackRate) {
+      video.playbackRate = playbackRate;
+    }
+  }, [playbackRate]);
+
+  useEffect(() => {
+    syncPlaybackSettings();
+  }, [syncPlaybackSettings, videoUrl]);
+
+  // High-precision rAF loop for snappy 1~3s A-B loop playback
+  useEffect(() => {
+    if (!isPlaying) {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      return;
+    }
+
+    const tick = () => {
+      const video = videoRef.current;
+      if (video) {
+        const { start, end } = loopRef.current;
+        if (start !== null && end !== null && end > start) {
+          if (video.currentTime >= end || video.ended) {
+            video.currentTime = start;
+            if (video.paused) {
+              void video.play().catch(() => undefined);
+            }
+          }
+        }
+        setCurrentTime(video.currentTime);
+      }
+      rafRef.current = requestAnimationFrame(tick);
+    };
+
+    rafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [isPlaying]);
+
+  const togglePlay = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (video.paused || video.ended) {
+      const { start, end } = loopRef.current;
+      if (
+        start !== null &&
+        end !== null &&
+        (video.currentTime < start || video.currentTime >= end)
+      ) {
+        video.currentTime = start;
+      }
+      syncPlaybackSettings();
+      void video.play().catch(() => undefined);
+    } else {
+      video.pause();
+    }
+  }, [syncPlaybackSettings]);
+
+  const handleSpeedSelect = (speed: PlaybackSpeed) => {
+    setPlaybackRate(speed);
+    const video = videoRef.current;
+    if (video) {
+      applyPitchPreservation(video);
+      video.playbackRate = speed;
+    }
+  };
+
+  const handleRewind = (seconds: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    const minBound =
+      isLoopActive && loopRange.start !== null && video.currentTime >= loopRange.start
+        ? loopRange.start
+        : 0;
+    const nextTime = Math.max(minBound, video.currentTime - seconds);
+    video.currentTime = nextTime;
+    setCurrentTime(nextTime);
+  };
+
+  const handleSeekChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const video = videoRef.current;
+    if (!video) return;
+    const nextTime = Number(event.target.value);
+    video.currentTime = nextTime;
+    setCurrentTime(nextTime);
+  };
+
+  const handleSetPointA = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const t = Number(video.currentTime.toFixed(2));
+    setLoopHint(null);
+
+    if (loopRange.end !== null && t >= loopRange.end - MIN_LOOP_GAP_SEC) {
+      setLoopRange({ start: t, end: null });
+      setLoopHint('시작점 A가 재설정되었습니다. 종료점 B를 다시 눌러 주세요.');
+      return;
+    }
+
+    setLoopRange((prev) => ({ ...prev, start: t }));
+  };
+
+  const handleSetPointB = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const t = Number(video.currentTime.toFixed(2));
+
+    if (loopRange.start === null) {
+      if (t < MIN_LOOP_GAP_SEC) {
+        setLoopHint('먼저 시작점 A를 지정하거나 0.2초 이후 시점에서 B를 눌러 주세요.');
+        return;
+      }
+      setLoopRange({ start: 0, end: t });
+      setLoopHint('시작점 A(0.0초)부터 자동 구간 반복을 시작합니다.');
+      video.currentTime = 0;
+      setCurrentTime(0);
+      syncPlaybackSettings();
+      void video.play().catch(() => undefined);
+      return;
+    }
+
+    if (t <= loopRange.start + MIN_LOOP_GAP_SEC) {
+      setLoopHint('종료점 B는 시작점 A보다 최소 0.15초 뒤 시점으로 지정해 주세요.');
+      return;
+    }
+
+    setLoopHint(null);
+    setLoopRange({ start: loopRange.start, end: t });
+    video.currentTime = loopRange.start;
+    setCurrentTime(loopRange.start);
+    syncPlaybackSettings();
+    void video.play().catch(() => undefined);
+  };
+
+  const handleClearLoop = () => {
+    setLoopRange({ start: null, end: null });
+    setLoopHint(null);
+  };
+
+  const toggleMute = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const nextMuted = !isMuted;
+    video.muted = nextMuted;
+    setIsMuted(nextMuted);
+  };
+
+  const safeDuration = duration > 0 ? duration : 1;
+  const progressPercent = Math.min(100, Math.max(0, (currentTime / safeDuration) * 100));
+  const pointAPercent =
+    loopRange.start !== null ? Math.min(100, (loopRange.start / safeDuration) * 100) : null;
+  const pointBPercent =
+    loopRange.end !== null ? Math.min(100, (loopRange.end / safeDuration) * 100) : null;
+
+  return (
+    <section className="overflow-hidden rounded-2xl border border-slate-800 bg-surface-900 shadow-xl shadow-black/40">
+      {/* Video Viewport */}
+      <div className="relative flex items-center justify-center bg-black">
+        <video
+          ref={videoRef}
+          src={videoUrl}
+          playsInline
+          preload="auto"
+          onClick={togglePlay}
+          onLoadedMetadata={(e) => {
+            const vid = e.currentTarget;
+            const dur = Number.isFinite(vid.duration) ? vid.duration : 0;
+            setDuration(dur);
+            onDurationDetected(dur);
+            syncPlaybackSettings();
+          }}
+          onPlay={() => {
+            syncPlaybackSettings();
+            setIsPlaying(true);
+          }}
+          onPause={() => setIsPlaying(false)}
+          onEnded={() => {
+            const video = videoRef.current;
+            const { start, end } = loopRef.current;
+            if (video && start !== null && end !== null) {
+              video.currentTime = start;
+              void video.play().catch(() => undefined);
+            } else {
+              setIsPlaying(false);
+            }
+          }}
+          onTimeUpdate={(e) => {
+            if (!isPlaying) {
+              setCurrentTime(e.currentTarget.currentTime);
+            }
+          }}
+          onRateChange={syncPlaybackSettings}
+          className="max-h-[44vh] w-full cursor-pointer object-contain"
+        />
+
+        {/* Top Status Badges */}
+        <div className="pointer-events-none absolute left-2.5 right-2.5 top-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-cyan-300 backdrop-blur-sm ring-1 ring-white/10">
+              <Gauge className="h-3 w-3" />
+              {playbackRate.toFixed(playbackRate === 1 || playbackRate === 0.5 || playbackRate === 0.7 ? 1 : 2)}x · 피치 유지
+            </span>
+          </div>
+
+          {isLoopActive && loopRange.start !== null && loopRange.end !== null && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/85 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">
+              <Repeat className="h-3 w-3" />
+              {loopRange.start.toFixed(1)}s ~ {loopRange.end.toFixed(1)}s
+            </span>
+          )}
+        </div>
+
+        {/* Center Play Overlay when paused */}
+        {!isPlaying && (
+          <button
+            type="button"
+            onClick={togglePlay}
+            aria-label="영상 재생"
+            className="absolute flex h-14 w-14 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-sm ring-1 ring-white/25 transition hover:scale-105 hover:bg-cyan-500 hover:text-slate-950"
+          >
+            <Play className="ml-0.5 h-6 w-6 fill-current" />
+          </button>
+        )}
+      </div>
+
+      {/* Controls Area */}
+      <div className="space-y-3.5 p-3.5 sm:p-4">
+        {/* Custom Timeline Bar with A-B Loop Highlight */}
+        <div className="space-y-1.5">
+          <div className="relative flex h-6 items-center">
+            {/* Base track */}
+            <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                className="h-full bg-slate-600 transition-[width] duration-75"
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
+
+            {/* Highlighted A-B Segment */}
+            {pointAPercent !== null && pointBPercent !== null && (
+              <div
+                className="pointer-events-none absolute h-2 rounded-full bg-gradient-to-r from-cyan-400 to-indigo-400"
+                style={{
+                  left: `${pointAPercent}%`,
+                  width: `${Math.max(1, pointBPercent - pointAPercent)}%`
+                }}
+              />
+            )}
+
+            {/* Point A Pin */}
+            {pointAPercent !== null && (
+              <div
+                className="pointer-events-none absolute top-0 flex -translate-x-1/2 flex-col items-center"
+                style={{ left: `${pointAPercent}%` }}
+              >
+                <span className="rounded bg-cyan-400 px-1 text-[9px] font-bold leading-tight text-slate-950">
+                  A
+                </span>
+              </div>
+            )}
+
+            {/* Point B Pin */}
+            {pointBPercent !== null && (
+              <div
+                className="pointer-events-none absolute bottom-0 flex -translate-x-1/2 flex-col items-center"
+                style={{ left: `${pointBPercent}%` }}
+              >
+                <span className="rounded bg-indigo-400 px-1 text-[9px] font-bold leading-tight text-slate-950">
+                  B
+                </span>
+              </div>
+            )}
+
+            <input
+              type="range"
+              min={0}
+              max={duration || 0}
+              step={0.05}
+              value={Math.min(currentTime, duration || 0)}
+              onChange={handleSeekChange}
+              aria-label="영상 재생 위치 조절"
+              className="clip-range absolute inset-0 h-full w-full"
+            />
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+            <span>{formatTime(currentTime)}</span>
+            <span>{formatTime(duration)}</span>
+          </div>
+        </div>
+
+        {/* Transport & Quick Rewind Row */}
+        <div className="grid grid-cols-4 gap-2">
+          <button
+            type="button"
+            onClick={() => handleRewind(2)}
+            className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-slate-700/80 bg-surface-800 text-xs font-semibold text-slate-200 transition hover:bg-surface-700 active:scale-[0.97]"
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-cyan-400" />
+            <span>-2s</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleRewind(1)}
+            className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-slate-700/80 bg-surface-800 text-xs font-semibold text-slate-200 transition hover:bg-surface-700 active:scale-[0.97]"
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-cyan-400" />
+            <span>-1s</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={togglePlay}
+            className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-cyan-500 text-xs font-bold text-slate-950 shadow-sm shadow-cyan-500/20 transition hover:bg-cyan-400 active:scale-[0.97]"
+          >
+            {isPlaying ? (
+              <>
+                <Pause className="h-4 w-4 fill-current" />
+                <span>일시정지</span>
+              </>
+            ) : (
+              <>
+                <Play className="h-4 w-4 fill-current" />
+                <span>재생</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleMute}
+            aria-label={isMuted ? '음소거 해제' : '음소거'}
+            className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-slate-700/80 bg-surface-800 text-xs font-medium text-slate-300 transition hover:bg-surface-700 active:scale-[0.97]"
+          >
+            {isMuted ? (
+              <>
+                <VolumeX className="h-4 w-4 text-rose-400" />
+                <span>음소거</span>
+              </>
+            ) : (
+              <>
+                <Volume2 className="h-4 w-4 text-slate-300" />
+                <span>소리</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Speed Selector Row */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-medium text-slate-400">
+              재생 속도 (피치 유지 슬로우 모션)
+            </span>
+          </div>
+          <div className="grid grid-cols-4 gap-2">
+            {SPEED_OPTIONS.map((speed) => {
+              const active = playbackRate === speed;
+              return (
+                <button
+                  key={speed}
+                  type="button"
+                  onClick={() => handleSpeedSelect(speed)}
+                  className={`min-h-[42px] rounded-xl text-xs font-semibold transition active:scale-[0.97] ${
+                    active
+                      ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-400/70'
+                      : 'border border-slate-800 bg-surface-800/80 text-slate-300 hover:bg-surface-700'
+                  }`}
+                >
+                  {speed === 1 ? '1.0x' : `${speed}x`}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* A-B Loop Control Row */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-medium text-slate-400">
+              A-B 구간 반복 (1~3초 집중 청취)
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={handleSetPointA}
+              className={`flex min-h-[44px] flex-col items-center justify-center rounded-xl px-2 py-1.5 text-xs font-semibold transition active:scale-[0.97] ${
+                loopRange.start !== null
+                  ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-400/60'
+                  : 'border border-slate-700/80 bg-surface-800 text-slate-200 hover:bg-surface-700'
+              }`}
+            >
+              <span>[시작점 A]</span>
+              {loopRange.start !== null && (
+                <span className="text-[10px] font-mono text-cyan-200">
+                  {loopRange.start.toFixed(1)}s
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSetPointB}
+              className={`flex min-h-[44px] flex-col items-center justify-center rounded-xl px-2 py-1.5 text-xs font-semibold transition active:scale-[0.97] ${
+                loopRange.end !== null
+                  ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/70'
+                  : 'border border-slate-700/80 bg-surface-800 text-slate-200 hover:bg-surface-700'
+              }`}
+            >
+              <span>[종료점 B]</span>
+              {loopRange.end !== null && (
+                <span className="text-[10px] font-mono text-indigo-200">
+                  {loopRange.end.toFixed(1)}s
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleClearLoop}
+              disabled={loopRange.start === null && loopRange.end === null}
+              className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-slate-700/80 bg-surface-800 px-2 text-xs font-semibold text-slate-300 transition hover:bg-surface-700 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <XCircle className="h-3.5 w-3.5" />
+              <span>반복 해제</span>
+            </button>
+          </div>
+
+          {loopHint && (
+            <p className="rounded-lg bg-slate-800/80 px-2.5 py-1.5 text-[11px] text-cyan-200">
+              {loopHint}
+            </p>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}

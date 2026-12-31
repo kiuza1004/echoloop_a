@@ -1,0 +1,33 @@
+{
+  "name": "ClipHear-Cam - AI 외국어 대사 분석기",
+  "short_name": "ClipHear-Cam",
+  "description": "짧은 영상을 찍어 피치 유지 슬로우 모션과 A-B 반복으로 듣고, Gemini AI로 원문과 한글 음절·연음 포인트를 분석하는 학습 웹앱",
+  "start_url": "/echoloop_a/",
+  "scope": "/echoloop_a/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#070a12",
+  "theme_color": "#070a12",
+  "lang": "ko",
+  "categories": ["education", "utilities"],
+  "icons": [
+    {
+      "src": "/echoloop_a/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/echoloop_a/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/echoloop_a/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

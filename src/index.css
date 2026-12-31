@@ -1,0 +1,41 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    background-color: #070a12;
+    color: #f1f5f9;
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* Custom sleek range slider for dark mode mobile player */
+input[type='range'].clip-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].clip-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 18px;
+  width: 18px;
+  border-radius: 9999px;
+  background: #22d3ee;
+  border: 2px solid #070a12;
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.25);
+}
+
+input[type='range'].clip-range::-moz-range-thumb {
+  height: 18px;
+  width: 18px;
+  border-radius: 9999px;
+  background: #22d3ee;
+  border: 2px solid #070a12;
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.25);
+}
