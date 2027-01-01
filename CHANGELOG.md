@@ -2,6 +2,13 @@
 
 All notable changes to **ClipHear-Cam** will be documented in this file.
 
+## [1.2.0] - 2027-01-01
+### Added
+- **허용 범위 가드 (`15초 이하`)**: A-B 구간 길이 및 허용 범위 이내 여부를 실시간 표시하고 초과 시 `[15초로 맞추기]` 버튼 제공.
+- **원본 유지 연속 구간 정리 (`[구간 추출 → 보관함]`)**: 긴 영상 원본을 유지한 채 A-B 구간만 잘라내어 보관함에 여러 개 연속으로 저장 가능 (`[이 구간만 남기기]` 교체 모드와 분리 제공).
+- **미세 조정 & 패딩**: 시작점 A·종료점 B `±0.2초` 미세 조정 버튼 및 앞뒤 `0.25초` 여백 자동 포함 옵션(`computeEffectiveTrimRange`) 추가.
+- **촬영 상한 확대**: 앱 내 저해상도 촬영(`CameraRecorderModal`) 최대 녹화 시간을 `60초`에서 `180초(3분)`로 확대.
+
 ## [1.1.1] - 2027-01-01
 ### Fixed
 - **오디오 무음 현상 해결 (`pickSupportedVideoRecorderMime`)**: Chrome/Android 등에서 MP4 인코더가 오디오 트랙을 누락하는 문제를 막기 위해 Apple WebKit(Safari) 외 브라우저에서는 `video/webm;codecs=vp8,opus`를 우선 선택하도록 수정.

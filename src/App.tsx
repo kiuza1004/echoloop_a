@@ -24,6 +24,8 @@ import {
 } from './utils/libraryDb';
 import {
   canTrimVideoInBrowser,
+  computeEffectiveTrimRange,
+  MAX_TRIM_DURATION_SEC,
   trimAndCompressVideo
 } from './utils/mediaProcessor';
 import { loadSettings, saveSettings } from './utils/storage';
@@ -221,55 +223,113 @@ export default function App() {
     }
   }, [selectedFile, fallbackAudioBlob, settings, loopRange, preferAudioOnly, handleOpenSettings]);
 
-  const handleTrimToLoop = useCallback(async () => {
-    if (!selectedFile || loopRange.start === null || loopRange.end === null) return;
+  const handleTrimToLoop = useCallback(
+    async ({
+      keepOriginal,
+      includePadding
+    }: {
+      keepOriginal: boolean;
+      includePadding: boolean;
+    }) => {
+      if (!selectedFile || loopRange.start === null || loopRange.end === null) return;
 
-    trimAbortRef.current?.abort();
-    const controller = new AbortController();
-    trimAbortRef.current = controller;
-
-    setIsTrimming(true);
-    setTrimProgress(0);
-    setTrimError(null);
-    setAudioWarning(null);
-
-    try {
-      const trimmed = await trimAndCompressVideo({
-        file: selectedFile,
-        startSec: loopRange.start,
-        endSec: loopRange.end,
-        preset: '360p',
-        onProgress: setTrimProgress,
-        signal: controller.signal
-      });
-
-      setSelectedFile(trimmed.file);
-      setFallbackAudioBlob(trimmed.fallbackAudioBlob);
-      setVideoDuration(null);
-      setLoopRange({ start: null, end: null });
-      setActiveSavedClipId(null);
-      setAnalysisResult(null);
-      setAnalysisMode(null);
-      setSentBytes(null);
-      setAnalysisError(null);
-      setAudioWarning(trimmed.audioWarning);
-      setSaveFeedback('A-B 구간만 잘라내어 저해상도(360p)로 압축했습니다.');
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      const rawDuration = loopRange.end - loopRange.start;
+      if (rawDuration > MAX_TRIM_DURATION_SEC) {
+        setTrimError(
+          `선택된 구간(${rawDuration.toFixed(1)}초)이 허용 범위(${MAX_TRIM_DURATION_SEC}초 이하)를 초과했습니다. [15초로 맞추기]를 눌러 범위를 줄여 주세요.`
+        );
         return;
       }
-      setTrimError(
-        err instanceof Error
-          ? err.message
-          : '구간 잘라내기에 실패했습니다. [AI 음절/뜻 분석] 시 A-B 오디오 추출을 이용해 보세요.'
+
+      const effective = computeEffectiveTrimRange(
+        loopRange.start,
+        loopRange.end,
+        videoDuration,
+        includePadding
       );
-    } finally {
-      if (trimAbortRef.current === controller) {
-        trimAbortRef.current = null;
+
+      trimAbortRef.current?.abort();
+      const controller = new AbortController();
+      trimAbortRef.current = controller;
+
+      setIsTrimming(true);
+      setTrimProgress(0);
+      setTrimError(null);
+      setAudioWarning(null);
+
+      try {
+        const trimmed = await trimAndCompressVideo({
+          file: selectedFile,
+          startSec: effective.startSec,
+          endSec: effective.endSec,
+          preset: '360p',
+          onProgress: setTrimProgress,
+          signal: controller.signal
+        });
+
+        if (keepOriginal) {
+          const clipId =
+            typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+              ? crypto.randomUUID()
+              : `clip-${Date.now()}`;
+          const baseName = selectedFile.name.replace(/\.[^/.]+$/, '').slice(0, 24) || 'clip';
+          const clipTitle = `${baseName} (${effective.startSec.toFixed(1)}~${effective.endSec.toFixed(1)}s)`;
+
+          const extractedClip: SavedClip = {
+            id: clipId,
+            title: clipTitle,
+            fileName: trimmed.file.name,
+            mimeType: inferVideoMimeType(trimmed.file),
+            sizeBytes: trimmed.file.size + (trimmed.fallbackAudioBlob?.size ?? 0),
+            duration: effective.durationSec,
+            blob: trimmed.file,
+            fallbackAudioBlob: trimmed.fallbackAudioBlob,
+            loopRange: { start: null, end: null },
+            playbackRate,
+            analysisResult: null,
+            createdAt: Date.now()
+          };
+
+          await saveClipToLibrary(extractedClip);
+          const updated = await listSavedClips();
+          setSavedClips(updated);
+          setAudioWarning(trimmed.audioWarning);
+          setSaveFeedback(
+            `"${clipTitle}" 구간만 보관함에 추출 저장했습니다. 원본 영상에서 다른 구간을 계속 선택해 정리할 수 있습니다.`
+          );
+        } else {
+          setSelectedFile(trimmed.file);
+          setFallbackAudioBlob(trimmed.fallbackAudioBlob);
+          setVideoDuration(null);
+          setLoopRange({ start: null, end: null });
+          setActiveSavedClipId(null);
+          setAnalysisResult(null);
+          setAnalysisMode(null);
+          setSentBytes(null);
+          setAnalysisError(null);
+          setAudioWarning(trimmed.audioWarning);
+          setSaveFeedback(
+            `선택 구간(${effective.startSec.toFixed(1)}~${effective.endSec.toFixed(1)}s)만 남기고 저해상도(360p)로 정리했습니다.`
+          );
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        setTrimError(
+          err instanceof Error
+            ? err.message
+            : '구간 정리에 실패했습니다. [AI 음절/뜻 분석] 시 A-B 오디오 추출을 이용해 보세요.'
+        );
+      } finally {
+        if (trimAbortRef.current === controller) {
+          trimAbortRef.current = null;
+        }
+        setIsTrimming(false);
       }
-      setIsTrimming(false);
-    }
-  }, [selectedFile, loopRange]);
+    },
+    [selectedFile, loopRange, videoDuration, playbackRate]
+  );
 
   const handleCancelTrim = useCallback(() => {
     trimAbortRef.current?.abort();
@@ -434,7 +494,7 @@ export default function App() {
             onLoopRangeChange={setLoopRange}
             onPlaybackRateChange={setPlaybackRate}
             onDurationDetected={setVideoDuration}
-            onTrimToLoop={() => void handleTrimToLoop()}
+            onTrimToLoop={(opts) => void handleTrimToLoop(opts)}
             onCancelTrim={handleCancelTrim}
             onSaveToLibrary={() => void handleSaveToLibrary()}
             onDownloadCurrent={handleDownloadCurrent}

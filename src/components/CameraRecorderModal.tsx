@@ -18,6 +18,8 @@ interface CameraRecorderModalProps {
   onClose: () => void;
 }
 
+const MAX_RECORD_SECONDS = 180;
+
 const PRESET_CONFIG: Record<
   CameraResolutionPreset,
   { width: number; height: number; videoBitsPerSecond: number; label: string; desc: string }
@@ -27,14 +29,14 @@ const PRESET_CONFIG: Record<
     height: 360,
     videoBitsPerSecond: 550_000,
     label: '360p 초경량 (추천)',
-    desc: '15초 약 1MB · 빠른 AI 분석'
+    desc: '1분 약 4MB · 긴 촬영 후 구간 정리에 최적'
   },
   '480p': {
     width: 854,
     height: 480,
     videoBitsPerSecond: 900_000,
     label: '480p 표준',
-    desc: '15초 약 1.8MB · 자막 병행'
+    desc: '1분 약 7MB · 자막 병행'
   }
 };
 
@@ -283,7 +285,7 @@ export function CameraRecorderModal({
       timerRef.current = window.setInterval(() => {
         setElapsedSec((prev) => {
           const next = prev + 1;
-          if (next >= 60 && recorderRef.current?.state === 'recording') {
+          if (next >= MAX_RECORD_SECONDS && recorderRef.current?.state === 'recording') {
             recorderRef.current.stop();
           }
           return next;
@@ -349,7 +351,7 @@ export function CameraRecorderModal({
             <div className="absolute left-3 top-3 flex items-center gap-2 rounded-full bg-rose-600/90 px-3 py-1 text-xs font-bold text-white shadow">
               <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
               <span>REC {formatClock(elapsedSec)}</span>
-              <span className="text-[10px] font-normal text-rose-100">(권장 15초 이하)</span>
+              <span className="text-[10px] font-normal text-rose-100">(최대 3분)</span>
             </div>
           )}
 
@@ -452,7 +454,7 @@ export function CameraRecorderModal({
 
           <p className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
             <Camera className="h-3.5 w-3.5 text-cyan-400" />
-            <span>초록색 마이크 막대가 움직이는지 확인한 뒤 녹화하세요.</span>
+            <span>초록색 마이크 막대 확인 · 최대 3분 촬영 후 A-B 구간만 정리 가능</span>
           </p>
         </div>
       </div>

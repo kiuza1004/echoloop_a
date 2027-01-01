@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AudioLines,
   Bookmark,
+  BookmarkPlus,
   Check,
+  CheckCircle2,
   Download,
   Gauge,
   Loader2,
@@ -17,6 +19,10 @@ import {
   XCircle
 } from 'lucide-react';
 import type { LoopRange, PlaybackSpeed } from '../types';
+import {
+  computeEffectiveTrimRange,
+  MAX_TRIM_DURATION_SEC
+} from '../utils/mediaProcessor';
 import { applyPitchPreservation, formatTime } from '../utils/video';
 
 const SPEED_OPTIONS: PlaybackSpeed[] = [0.5, 0.7, 0.85, 1.0];
@@ -36,7 +42,7 @@ interface VideoPlayerProps {
   onLoopRangeChange: (next: LoopRange) => void;
   onPlaybackRateChange: (speed: PlaybackSpeed) => void;
   onDurationDetected: (duration: number) => void;
-  onTrimToLoop: () => void;
+  onTrimToLoop: (options: { keepOriginal: boolean; includePadding: boolean }) => void;
   onCancelTrim: () => void;
   onSaveToLibrary: () => void;
   onDownloadCurrent: () => void;
@@ -71,6 +77,7 @@ export function VideoPlayer({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [loopHint, setLoopHint] = useState<string | null>(null);
+  const [includePadding, setIncludePadding] = useState(true);
 
   loopRef.current = loopRange;
   const hasFallbackAudio = Boolean(fallbackAudioUrl);
@@ -79,6 +86,18 @@ export function VideoPlayer({
     loopRange.start !== null &&
     loopRange.end !== null &&
     loopRange.end > loopRange.start;
+  const loopDurationSec = isLoopActive
+    ? Number(((loopRange.end ?? 0) - (loopRange.start ?? 0)).toFixed(2))
+    : 0;
+  const isWithinTrimLimit = !isLoopActive || loopDurationSec <= MAX_TRIM_DURATION_SEC;
+  const effectiveTrimRange = isLoopActive
+    ? computeEffectiveTrimRange(
+        loopRange.start ?? 0,
+        loopRange.end ?? 0,
+        duration > 0 ? duration : null,
+        includePadding
+      )
+    : null;
 
   // Reset player & mute state whenever a new video/saved clip is loaded
   useEffect(() => {
@@ -284,6 +303,45 @@ export function VideoPlayer({
   const handleClearLoop = () => {
     onLoopRangeChange({ start: null, end: null });
     setLoopHint(null);
+  };
+
+  const handleAdjustPointA = (delta: number) => {
+    if (loopRange.start === null) return;
+    const maxStart =
+      loopRange.end !== null
+        ? loopRange.end - MIN_LOOP_GAP_SEC
+        : duration > 0
+          ? duration
+          : loopRange.start + 60;
+    const nextStart = Number(
+      Math.max(0, Math.min(maxStart, loopRange.start + delta)).toFixed(2)
+    );
+    setLoopHint(null);
+    onLoopRangeChange({ ...loopRange, start: nextStart });
+    syncTimeToMedia(nextStart);
+  };
+
+  const handleAdjustPointB = (delta: number) => {
+    if (loopRange.end === null) return;
+    const minEnd =
+      loopRange.start !== null ? loopRange.start + MIN_LOOP_GAP_SEC : MIN_LOOP_GAP_SEC;
+    const maxEnd = duration > 0 ? duration : loopRange.end + 60;
+    const nextEnd = Number(
+      Math.max(minEnd, Math.min(maxEnd, loopRange.end + delta)).toFixed(2)
+    );
+    setLoopHint(null);
+    onLoopRangeChange({ ...loopRange, end: nextEnd });
+  };
+
+  const handleFitToAllowedRange = () => {
+    if (loopRange.start === null) return;
+    const maxEnd =
+      duration > 0 ? duration : loopRange.start + MAX_TRIM_DURATION_SEC;
+    const nextEnd = Number(
+      Math.min(maxEnd, loopRange.start + MAX_TRIM_DURATION_SEC).toFixed(2)
+    );
+    setLoopHint(null);
+    onLoopRangeChange({ start: loopRange.start, end: nextEnd });
   };
 
   const toggleMute = () => {
@@ -550,55 +608,123 @@ export function VideoPlayer({
         </div>
 
         {/* A-B Loop Control Row */}
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <span className="block text-[11px] font-medium text-slate-400">
-            A-B 구간 반복 (1~3초 집중 청취)
+            A-B 구간 반복 (허용 정리 범위: {MAX_TRIM_DURATION_SEC}초 이하)
           </span>
           <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={handleSetPointA}
-              className={`flex min-h-[44px] flex-col items-center justify-center rounded-xl px-2 py-1.5 text-xs font-semibold transition active:scale-[0.97] ${
-                loopRange.start !== null
-                  ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-400/60'
-                  : 'border border-slate-700/80 bg-surface-800 text-slate-200 hover:bg-surface-700'
-              }`}
-            >
-              <span>[시작점 A]</span>
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={handleSetPointA}
+                className={`flex min-h-[44px] w-full flex-col items-center justify-center rounded-xl px-2 py-1.5 text-xs font-semibold transition active:scale-[0.97] ${
+                  loopRange.start !== null
+                    ? 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-400/60'
+                    : 'border border-slate-700/80 bg-surface-800 text-slate-200 hover:bg-surface-700'
+                }`}
+              >
+                <span>[시작점 A]</span>
+                {loopRange.start !== null && (
+                  <span className="text-[10px] font-mono text-cyan-200">
+                    {loopRange.start.toFixed(2)}s
+                  </span>
+                )}
+              </button>
               {loopRange.start !== null && (
-                <span className="text-[10px] font-mono text-cyan-200">
-                  {loopRange.start.toFixed(1)}s
-                </span>
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleAdjustPointA(-0.2)}
+                    className="rounded-lg border border-slate-700/80 bg-surface-800 py-1 text-[10px] font-medium text-slate-300 hover:bg-surface-700"
+                  >
+                    -0.2s
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAdjustPointA(0.2)}
+                    className="rounded-lg border border-slate-700/80 bg-surface-800 py-1 text-[10px] font-medium text-slate-300 hover:bg-surface-700"
+                  >
+                    +0.2s
+                  </button>
+                </div>
               )}
-            </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={handleSetPointB}
-              className={`flex min-h-[44px] flex-col items-center justify-center rounded-xl px-2 py-1.5 text-xs font-semibold transition active:scale-[0.97] ${
-                loopRange.end !== null
-                  ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/70'
-                  : 'border border-slate-700/80 bg-surface-800 text-slate-200 hover:bg-surface-700'
-              }`}
-            >
-              <span>[종료점 B]</span>
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={handleSetPointB}
+                className={`flex min-h-[44px] w-full flex-col items-center justify-center rounded-xl px-2 py-1.5 text-xs font-semibold transition active:scale-[0.97] ${
+                  loopRange.end !== null
+                    ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/70'
+                    : 'border border-slate-700/80 bg-surface-800 text-slate-200 hover:bg-surface-700'
+                }`}
+              >
+                <span>[종료점 B]</span>
+                {loopRange.end !== null && (
+                  <span className="text-[10px] font-mono text-indigo-200">
+                    {loopRange.end.toFixed(2)}s
+                  </span>
+                )}
+              </button>
               {loopRange.end !== null && (
-                <span className="text-[10px] font-mono text-indigo-200">
-                  {loopRange.end.toFixed(1)}s
-                </span>
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleAdjustPointB(-0.2)}
+                    className="rounded-lg border border-slate-700/80 bg-surface-800 py-1 text-[10px] font-medium text-slate-300 hover:bg-surface-700"
+                  >
+                    -0.2s
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAdjustPointB(0.2)}
+                    className="rounded-lg border border-slate-700/80 bg-surface-800 py-1 text-[10px] font-medium text-slate-300 hover:bg-surface-700"
+                  >
+                    +0.2s
+                  </button>
+                </div>
               )}
-            </button>
+            </div>
 
             <button
               type="button"
               onClick={handleClearLoop}
               disabled={loopRange.start === null && loopRange.end === null}
-              className="flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-slate-700/80 bg-surface-800 px-2 text-xs font-semibold text-slate-300 transition hover:bg-surface-700 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex min-h-[44px] items-center justify-center gap-1 self-start rounded-xl border border-slate-700/80 bg-surface-800 px-2 text-xs font-semibold text-slate-300 transition hover:bg-surface-700 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <XCircle className="h-3.5 w-3.5" />
               <span>반복 해제</span>
             </button>
           </div>
+
+          {isLoopActive && effectiveTrimRange && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-[11px] ${
+                isWithinTrimLimit
+                  ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                  : 'border border-amber-500/40 bg-amber-500/10 text-amber-200'
+              }`}
+            >
+              <div className="flex items-center gap-1.5">
+                {isWithinTrimLimit && <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />}
+                <span>
+                  {isWithinTrimLimit
+                    ? `선택 ${loopDurationSec.toFixed(1)}초 (허용 범위 이내 ✓) · 정리 시 ${effectiveTrimRange.startSec.toFixed(2)}~${effectiveTrimRange.endSec.toFixed(2)}s (${effectiveTrimRange.durationSec.toFixed(1)}초)`
+                    : `선택 ${loopDurationSec.toFixed(1)}초 — 정리 허용 범위(${MAX_TRIM_DURATION_SEC}초 이하)를 초과했습니다.`}
+                </span>
+              </div>
+              {!isWithinTrimLimit && (
+                <button
+                  type="button"
+                  onClick={handleFitToAllowedRange}
+                  className="rounded-lg bg-amber-400 px-2 py-1 text-[10px] font-bold text-slate-950 transition hover:bg-amber-300"
+                >
+                  {MAX_TRIM_DURATION_SEC}초로 맞추기
+                </button>
+              )}
+            </div>
+          )}
 
           {loopHint && (
             <p className="rounded-lg bg-slate-800/80 px-2.5 py-1.5 text-[11px] text-cyan-200">
@@ -608,12 +734,12 @@ export function VideoPlayer({
         </div>
 
         {/* Trim & Save Action Bar */}
-        <div className="space-y-2 border-t border-slate-800/80 pt-3">
+        <div className="space-y-2.5 border-t border-slate-800/80 pt-3">
           {isTrimming ? (
             <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 py-2.5">
               <div className="flex items-center gap-2 text-xs text-indigo-100">
                 <Loader2 className="h-4 w-4 animate-spin text-indigo-300" />
-                <span>A-B 구간 저해상도 자르기 중... ({trimProgress}%)</span>
+                <span>A-B 구간만 저해상도 정리 중... ({trimProgress}%)</span>
               </div>
               <button
                 type="button"
@@ -625,60 +751,96 @@ export function VideoPlayer({
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-              <button
-                type="button"
-                disabled={!isLoopActive || !canTrim}
-                onClick={() => {
-                  videoRef.current?.pause();
-                  fallbackAudioRef.current?.pause();
-                  onTrimToLoop();
-                }}
-                title={
-                  !canTrim
-                    ? '현재 브라우저에서는 영상 자르기를 지원하지 않습니다'
-                    : isLoopActive
-                      ? '설정된 A-B 구간만 남기고 앞뒤를 잘라냅니다'
-                      : '먼저 시작점 A와 종료점 B를 지정하세요'
-                }
-                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/15 px-3 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25 active:scale-[0.98] disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-surface-800/50 disabled:text-slate-500"
-              >
-                <Scissors className="h-3.5 w-3.5" />
-                <span>A-B 구간 잘라내기</span>
-              </button>
+            <>
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>구간 정리 옵션</span>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={includePadding}
+                    onChange={(e) => setIncludePadding(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-600 bg-surface-900 accent-cyan-500"
+                  />
+                  <span>대사 안 잘리게 앞뒤 여백 0.25초 포함</span>
+                </label>
+              </div>
 
-              <button
-                type="button"
-                onClick={onSaveToLibrary}
-                className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition active:scale-[0.98] ${
-                  isSavedToLibrary
-                    ? 'border border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
-                    : 'border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
-                }`}
-              >
-                {isSavedToLibrary ? (
-                  <>
-                    <Check className="h-3.5 w-3.5" />
-                    <span>보관함 업데이트</span>
-                  </>
-                ) : (
-                  <>
-                    <Bookmark className="h-3.5 w-3.5" />
-                    <span>보관함에 저장</span>
-                  </>
-                )}
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={!isLoopActive || !isWithinTrimLimit || !canTrim}
+                  onClick={() => {
+                    videoRef.current?.pause();
+                    fallbackAudioRef.current?.pause();
+                    onTrimToLoop({ keepOriginal: true, includePadding });
+                  }}
+                  title={
+                    !canTrim
+                      ? '현재 브라우저에서는 구간 정리를 지원하지 않습니다'
+                      : !isWithinTrimLimit
+                        ? `${MAX_TRIM_DURATION_SEC}초 이하 구간만 정리할 수 있습니다`
+                        : '원본 긴 영상은 유지하고, 이 A-B 구간만 잘라내어 보관함에 저장합니다'
+                  }
+                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-indigo-500/50 bg-indigo-500/20 px-2.5 text-xs font-semibold text-indigo-100 transition hover:bg-indigo-500/30 active:scale-[0.98] disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-surface-800/50 disabled:text-slate-500"
+                >
+                  <BookmarkPlus className="h-3.5 w-3.5 shrink-0" />
+                  <span>구간 추출 → 보관함</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={onDownloadCurrent}
-                aria-label={`${fileName} 기기로 다운로드`}
-                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-700/80 bg-surface-800 px-3 text-xs font-medium text-slate-200 transition hover:bg-surface-700 active:scale-[0.98]"
-              >
-                <Download className="h-3.5 w-3.5 text-slate-300" />
-                <span>파일 저장</span>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  disabled={!isLoopActive || !isWithinTrimLimit || !canTrim}
+                  onClick={() => {
+                    videoRef.current?.pause();
+                    fallbackAudioRef.current?.pause();
+                    onTrimToLoop({ keepOriginal: false, includePadding });
+                  }}
+                  title={
+                    !canTrim
+                      ? '현재 브라우저에서는 구간 정리를 지원하지 않습니다'
+                      : !isWithinTrimLimit
+                        ? `${MAX_TRIM_DURATION_SEC}초 이하 구간만 정리할 수 있습니다`
+                        : '현재 영상을 이 A-B 구간만으로 교체합니다'
+                  }
+                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-700/80 bg-surface-800 px-2.5 text-xs font-semibold text-slate-200 transition hover:bg-surface-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-surface-800/50 disabled:text-slate-500"
+                >
+                  <Scissors className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                  <span>이 구간만 남기기</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onSaveToLibrary}
+                  className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition active:scale-[0.98] ${
+                    isSavedToLibrary
+                      ? 'border border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                      : 'border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                  }`}
+                >
+                  {isSavedToLibrary ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      <span>보관함 업데이트</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bookmark className="h-3.5 w-3.5" />
+                      <span>전체 그대로 저장</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onDownloadCurrent}
+                  aria-label={`${fileName} 기기로 다운로드`}
+                  className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-slate-700/80 bg-surface-800 px-2.5 text-xs font-medium text-slate-200 transition hover:bg-surface-700 active:scale-[0.98]"
+                >
+                  <Download className="h-3.5 w-3.5 text-slate-300" />
+                  <span>파일 다운로드</span>
+                </button>
+              </div>
+            </>
           )}
 
           {trimError && (

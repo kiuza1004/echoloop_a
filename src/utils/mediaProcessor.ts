@@ -1,6 +1,43 @@
 import type { CameraResolutionPreset } from '../types';
 import { inferVideoMimeType } from './video';
 
+export const MAX_TRIM_DURATION_SEC = 15;
+export const TRIM_PADDING_SEC = 0.25;
+
+export function computeEffectiveTrimRange(
+  start: number,
+  end: number,
+  totalDuration: number | null,
+  includePadding: boolean
+): { startSec: number; endSec: number; durationSec: number } {
+  const maxEnd =
+    totalDuration !== null && Number.isFinite(totalDuration) && totalDuration > 0
+      ? totalDuration
+      : end + (includePadding ? TRIM_PADDING_SEC : 0);
+
+  if (!includePadding) {
+    const startSec = Number(Math.max(0, start).toFixed(2));
+    const endSec = Number(Math.min(maxEnd, end).toFixed(2));
+    return {
+      startSec,
+      endSec,
+      durationSec: Number(Math.max(0, endSec - startSec).toFixed(2))
+    };
+  }
+
+  const baseLen = Math.max(0, end - start);
+  const availableExtra = Math.max(0, MAX_TRIM_DURATION_SEC - baseLen);
+  const padEach = Math.min(TRIM_PADDING_SEC, availableExtra / 2);
+
+  const startSec = Number(Math.max(0, start - padEach).toFixed(2));
+  const endSec = Number(Math.min(maxEnd, end + padEach).toFixed(2));
+  return {
+    startSec,
+    endSec,
+    durationSec: Number(Math.max(0, endSec - startSec).toFixed(2))
+  };
+}
+
 function isAppleWebKitBrowser(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent;

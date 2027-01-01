@@ -4,9 +4,19 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '1.1.1';
+export const APP_VERSION = '1.2.0';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '1.2.0',
+    date: '2027-01-01',
+    changes: [
+      'A-B 구간 허용 정리 범위(15초 이하) 실시간 표시 및 초과 시 [15초로 맞추기] 자동 조정 추가',
+      '긴 원본 영상을 유지한 채 선택한 A-B 구간만 여러 개 연속으로 잘라 저장하는 [구간 추출 → 보관함] 모드와 [이 구간만 남기기] 분리 제공',
+      'A·B 시점 ±0.2초 미세 조정 버튼 및 대사 잘림 방지를 위한 앞뒤 0.25초 여백 포함 옵션 추가',
+      '앱 내 저해상도 촬영 최대 녹화 시간을 60초에서 180초(3분)로 확대'
+    ]
+  },
   {
     version: '1.1.1',
     date: '2027-01-01',

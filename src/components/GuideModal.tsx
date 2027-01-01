@@ -72,26 +72,28 @@ export function GuideModal({ isOpen, onClose }: GuideModalProps) {
               <li className="rounded-xl border border-slate-800 bg-surface-800/70 p-3">
                 <strong className="text-cyan-300">2. 저해상도 촬영 또는 영상 불러오기</strong>
                 <p className="mt-1 text-slate-300">
-                  <strong>[저해상도 촬영]</strong>(360p/480p)을 사용하면 용량이 작아
-                  저장·전송이 빠릅니다. 기존 영상은 <strong>[갤러리]</strong>나{' '}
+                  <strong>[저해상도 촬영]</strong>(360p/480p)은 최대 3분까지 녹화할 수
+                  있습니다. 다소 길게 찍어 둔 뒤 아래 A-B 구간 기능으로 필요한 대사만
+                  정리해 보세요. 기존 영상은 <strong>[갤러리]</strong>나{' '}
                   <strong>[기본 카메라]</strong>로 불러올 수 있습니다.
                 </p>
               </li>
               <li className="rounded-xl border border-slate-800 bg-surface-800/70 p-3">
-                <strong className="text-cyan-300">3. 피치 유지 슬로우 & A-B 반복 / 구간 자르기</strong>
+                <strong className="text-cyan-300">3. 피치 유지 슬로우 & 허용 범위 A-B 정리</strong>
                 <p className="mt-1 text-slate-300">
-                  <code>0.5x ~ 1.0x</code> 속도로 음정 변화 없이 들으며{' '}
-                  <strong>[시작점 A]</strong>, <strong>[종료점 B]</strong>를 지정해 무한
-                  반복하세요. 영상이 너무 길면 <strong>[A-B 구간 잘라내기]</strong>로 앞뒤를
-                  잘라내고 저해상도로 압축할 수 있습니다.
+                  <code>0.5x ~ 1.0x</code> 속도로 들으며 <strong>[시작점 A]</strong>,{' '}
+                  <strong>[종료점 B]</strong>와 <code>±0.2s</code> 미세 조정으로 15초 이내
+                  구간을 잡으세요. <strong>[구간 추출 → 보관함]</strong>을 누르면 긴 원본은
+                  유지한 채 해당 구간(앞뒤 여백 0.25초 포함 가능)만 보관함에 계속 추가할 수
+                  있습니다.
                 </p>
               </li>
               <li className="rounded-xl border border-slate-800 bg-surface-800/70 p-3">
-                <strong className="text-cyan-300">4. AI 음절 분석 & 내 학습 보관함 저장</strong>
+                <strong className="text-cyan-300">4. AI 음절 분석 & 내 학습 보관함 복습</strong>
                 <p className="mt-1 text-slate-300">
                   <strong>[AI 음절/뜻 분석]</strong>으로 원문, 들리는 한글 발음, 연음 팁을
-                  확인하세요. 다시 듣고 싶은 클립은 <strong>[보관함에 저장]</strong>으로
-                  기기에 저장해 오프라인에서 언제든 반복 복습할 수 있습니다.
+                  확인하세요. 정리해 둔 클립은 <strong>내 학습 보관함</strong>에서
+                  오프라인으로 언제든 다시 불러와 반복 복습할 수 있습니다.
                 </p>
               </li>
             </ol>
