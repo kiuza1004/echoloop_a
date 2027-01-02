@@ -70,12 +70,13 @@ export function GuideModal({ isOpen, onClose }: GuideModalProps) {
                 </p>
               </li>
               <li className="rounded-xl border border-slate-800 bg-surface-800/70 p-3">
-                <strong className="text-cyan-300">2. 저해상도 촬영 또는 영상 불러오기</strong>
+                <strong className="text-cyan-300">2. 영상 촬영 또는 소리만 등록</strong>
                 <p className="mt-1 text-slate-300">
-                  <strong>[저해상도 촬영]</strong>(360p/480p)은 최대 3분까지 녹화할 수
-                  있습니다. 다소 길게 찍어 둔 뒤 아래 A-B 구간 기능으로 필요한 대사만
-                  정리해 보세요. 기존 영상은 <strong>[갤러리]</strong>나{' '}
-                  <strong>[기본 카메라]</strong>로 불러올 수 있습니다.
+                  <strong>[저해상도 촬영]</strong>(360p/480p, 최대 3분)으로 녹화하거나,
+                  설정/입력창의 <strong>[소리만 등록]</strong>을 켜서 카메라 없이{' '}
+                  <strong>WAV 음성만</strong> 바로 녹음(또는 영상에서 소리만 추출)할 수
+                  있습니다. 기존 영상은 <strong>[갤러리]</strong>나{' '}
+                  <strong>[기본 카메라]</strong>로 불러옵니다.
                 </p>
               </li>
               <li className="rounded-xl border border-slate-800 bg-surface-800/70 p-3">

@@ -10,7 +10,7 @@ import {
   Trash2
 } from 'lucide-react';
 import type { SavedClip } from '../types';
-import { formatFileSize } from '../utils/video';
+import { formatFileSize, isAudioFile } from '../utils/video';
 
 interface SavedClipsSectionProps {
   clips: SavedClip[];
@@ -91,6 +91,7 @@ export function SavedClipsSection({
               const isActive = clip.id === activeClipId;
               const hasLoop =
                 clip.loopRange.start !== null && clip.loopRange.end !== null;
+              const clipIsAudio = isAudioFile({ name: clip.fileName, type: clip.mimeType });
               return (
                 <div
                   key={clip.id}
@@ -107,6 +108,7 @@ export function SavedClipsSection({
                       </p>
                       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
                         <span>
+                          {clipIsAudio ? '음성 · ' : ''}
                           {clip.duration !== null ? `${clip.duration.toFixed(1)}초 · ` : ''}
                           {formatFileSize(clip.sizeBytes)}
                         </span>

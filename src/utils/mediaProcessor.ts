@@ -1,5 +1,5 @@
 import type { CameraResolutionPreset } from '../types';
-import { inferVideoMimeType } from './video';
+import { inferVideoMimeType, isAudioFile, stripMimeParams } from './video';
 
 export const MAX_TRIM_DURATION_SEC = 15;
 export const TRIM_PADDING_SEC = 0.25;
@@ -86,6 +86,7 @@ export function canTrimVideoInBrowser(): boolean {
 }
 
 function getExtensionForMime(mimeType: string): string {
+  if (mimeType.includes('wav')) return 'wav';
   if (mimeType.includes('mp4')) return 'mp4';
   if (mimeType.includes('quicktime')) return 'mov';
   return 'webm';
@@ -113,56 +114,39 @@ export function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-/**
- * Extracts and downsamples audio from a video file (or [startSec, endSec] slice)
- * into a compact 16kHz mono PCM WAV Blob (~32KB/sec).
- */
-export async function extractAudioWavBlob(
-  file: File,
-  startSec?: number | null,
-  endSec?: number | null
-): Promise<{ blob: Blob; wavBytes: number; peakAmplitude: number }> {
-  const AudioCtx =
-    window.AudioContext ||
-    (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioCtx) {
-    throw new Error('현재 브라우저에서 오디오 추출(Web Audio API)을 지원하지 않습니다.');
+export function downsampleFloat32(
+  input: Float32Array,
+  inputRate: number,
+  outputRate: number
+): Float32Array {
+  if (outputRate >= inputRate || input.length === 0) {
+    return input;
   }
+  const ratio = inputRate / outputRate;
+  const outputLength = Math.max(1, Math.round(input.length / ratio));
+  const output = new Float32Array(outputLength);
 
-  const arrayBuffer = await file.arrayBuffer();
-  const decodeCtx = new AudioCtx();
-  let decoded: AudioBuffer;
-  try {
-    decoded = await decodeCtx.decodeAudioData(arrayBuffer);
-  } catch {
-    throw new Error(
-      '이 영상 포맷의 오디오 트랙을 브라우저에서 디코딩하지 못했습니다. 앱 내 저해상도 촬영이나 다른 파일을 이용해 보세요.'
-    );
-  } finally {
-    if (decodeCtx.state !== 'closed') {
-      void decodeCtx.close().catch(() => undefined);
+  let offsetOutput = 0;
+  let offsetInput = 0;
+  while (offsetOutput < outputLength) {
+    const nextInput = Math.min(input.length, Math.round((offsetOutput + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let i = offsetInput; i < nextInput; i++) {
+      sum += input[i];
+      count++;
     }
+    output[offsetOutput] = count > 0 ? sum / count : 0;
+    offsetOutput++;
+    offsetInput = nextInput;
   }
+  return output;
+}
 
-  const safeStart = startSec !== null && startSec !== undefined ? Math.max(0, startSec) : 0;
-  const safeEnd =
-    endSec !== null && endSec !== undefined && endSec > safeStart
-      ? Math.min(decoded.duration, endSec)
-      : decoded.duration;
-  const sliceDuration = Math.max(0.2, safeEnd - safeStart);
-
-  const targetRate = 16000;
-  const targetLength = Math.max(1, Math.ceil(sliceDuration * targetRate));
-  const offlineCtx = new OfflineAudioContext(1, targetLength, targetRate);
-
-  const source = offlineCtx.createBufferSource();
-  source.buffer = decoded;
-  source.connect(offlineCtx.destination);
-  source.start(0, safeStart, sliceDuration);
-
-  const rendered = await offlineCtx.startRendering();
-  const pcm = rendered.getChannelData(0);
-
+export function encodeMonoPcmWavBlob(
+  pcm: Float32Array,
+  sampleRate: number
+): { blob: Blob; wavBytes: number; peakAmplitude: number } {
   const dataLength = pcm.length * 2;
   const wavBuffer = new ArrayBuffer(44 + dataLength);
   const view = new DataView(wavBuffer);
@@ -180,8 +164,8 @@ export async function extractAudioWavBlob(
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, 1, true);
-  view.setUint32(24, targetRate, true);
-  view.setUint32(28, targetRate * 2, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   writeAscii(36, 'data');
@@ -205,12 +189,109 @@ export async function extractAudioWavBlob(
   };
 }
 
+/**
+ * Verifies whether a recorded/trimmed media file actually contains an audible audio track.
+ */
+export async function verifyMediaFileAudio(
+  file: Blob
+): Promise<{ hasAudioTrack: boolean; peakAmplitude: number; durationSec: number | null }> {
+  const AudioCtx =
+    window.AudioContext ||
+    (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) {
+    return { hasAudioTrack: true, peakAmplitude: 1, durationSec: null };
+  }
+
+  const decodeCtx = new AudioCtx();
+  try {
+    const buf = await file.arrayBuffer();
+    const decoded = await decodeCtx.decodeAudioData(buf);
+    let peakAmplitude = 0;
+    for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+      const channel = decoded.getChannelData(ch);
+      const step = Math.max(1, Math.floor(channel.length / 24000));
+      for (let i = 0; i < channel.length; i += step) {
+        const abs = Math.abs(channel[i]);
+        if (abs > peakAmplitude) peakAmplitude = abs;
+      }
+    }
+    return {
+      hasAudioTrack: decoded.numberOfChannels > 0 && decoded.length > 0,
+      peakAmplitude,
+      durationSec: Number.isFinite(decoded.duration) ? decoded.duration : null
+    };
+  } catch {
+    return { hasAudioTrack: false, peakAmplitude: 0, durationSec: null };
+  } finally {
+    if (decodeCtx.state !== 'closed') {
+      void decodeCtx.close().catch(() => undefined);
+    }
+  }
+}
+
+/**
+ * Extracts and downsamples audio from a video/audio file (or [startSec, endSec] slice)
+ * into a compact mono PCM WAV Blob.
+ */
+export async function extractAudioWavBlob(
+  file: File,
+  startSec?: number | null,
+  endSec?: number | null,
+  targetRate = 16000
+): Promise<{ blob: Blob; wavBytes: number; peakAmplitude: number; durationSec: number }> {
+  const AudioCtx =
+    window.AudioContext ||
+    (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) {
+    throw new Error('현재 브라우저에서 오디오 추출(Web Audio API)을 지원하지 않습니다.');
+  }
+
+  const arrayBuffer = await file.arrayBuffer();
+  const decodeCtx = new AudioCtx();
+  let decoded: AudioBuffer;
+  try {
+    decoded = await decodeCtx.decodeAudioData(arrayBuffer);
+  } catch {
+    throw new Error(
+      '이 파일의 오디오 트랙을 브라우저에서 디코딩하지 못했습니다. 설정에서 "영상 없이 소리만 등록 모드"를 켜거나 다른 파일을 이용해 보세요.'
+    );
+  } finally {
+    if (decodeCtx.state !== 'closed') {
+      void decodeCtx.close().catch(() => undefined);
+    }
+  }
+
+  const safeStart = startSec !== null && startSec !== undefined ? Math.max(0, startSec) : 0;
+  const safeEnd =
+    endSec !== null && endSec !== undefined && endSec > safeStart
+      ? Math.min(decoded.duration, endSec)
+      : decoded.duration;
+  const sliceDuration = Math.max(0.2, safeEnd - safeStart);
+
+  const targetLength = Math.max(1, Math.ceil(sliceDuration * targetRate));
+  const offlineCtx = new OfflineAudioContext(1, targetLength, targetRate);
+
+  const source = offlineCtx.createBufferSource();
+  source.buffer = decoded;
+  source.connect(offlineCtx.destination);
+  source.start(0, safeStart, sliceDuration);
+
+  const rendered = await offlineCtx.startRendering();
+  const pcm = rendered.getChannelData(0);
+  const encoded = encodeMonoPcmWavBlob(pcm, targetRate);
+
+  return {
+    ...encoded,
+    durationSec: sliceDuration
+  };
+}
+
 export async function extractAudioWav(
   file: File,
   startSec?: number | null,
   endSec?: number | null
 ): Promise<{ base64: string; mimeType: string; wavBytes: number }> {
-  const { blob, wavBytes } = await extractAudioWavBlob(file, startSec, endSec);
+  const { blob, wavBytes } = await extractAudioWavBlob(file, startSec, endSec, 16000);
   const base64 = await blobToBase64(blob);
   return {
     base64,
@@ -240,9 +321,9 @@ type CaptureCapableVideo = HTMLVideoElement & {
 };
 
 /**
- * Trims a clip to [startSec, endSec] and downscales resolution + bitrate in browser.
- * Verifies audio capture and falls back to extracting a clean WAV track if MediaRecorder
- * drops audio on restricted mobile WebViews/Safari.
+ * Trims a video or audio clip to [startSec, endSec].
+ * Audio-only clips are sliced losslessly into 22.05kHz WAV in <0.1s.
+ * Video clips are downscaled via Canvas+MediaRecorder and verified for real audio output.
  */
 export async function trimAndCompressVideo({
   file,
@@ -252,8 +333,30 @@ export async function trimAndCompressVideo({
   onProgress,
   signal
 }: TrimCompressParams): Promise<TrimCompressResult> {
+  if (isAudioFile(file)) {
+    onProgress?.(35);
+    const sliced = await extractAudioWavBlob(file, startSec, endSec, 22050);
+    onProgress?.(100);
+    const trimmedAudioFile = new File(
+      [sliced.blob],
+      buildTrimmedFileName(file.name, 'audio/wav'),
+      {
+        type: 'audio/wav',
+        lastModified: Date.now()
+      }
+    );
+    return {
+      file: trimmedAudioFile,
+      fallbackAudioBlob: null,
+      audioWarning:
+        sliced.peakAmplitude <= 0.0002
+          ? '잘라낸 오디오 구간에 소리가 감지되지 않았습니다.'
+          : null
+    };
+  }
+
   if (!canTrimVideoInBrowser()) {
-    throw new Error('현재 브라우저에서는 구간 잘라내기/압축을 지원하지 않습니다.');
+    throw new Error('현재 브라우저에서는 영상 구간 정리를 지원하지 않습니다.');
   }
 
   const maxLongEdge = preset === '360p' ? 640 : 854;
@@ -265,7 +368,6 @@ export async function trimAndCompressVideo({
   video.preload = 'auto';
   video.muted = false;
   video.volume = 1;
-  // Mount invisibly in DOM so WebKit/mobile browsers keep media/audio pipeline active
   video.style.cssText =
     'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;';
   document.body.appendChild(video);
@@ -277,11 +379,8 @@ export async function trimAndCompressVideo({
   let canvasStream: MediaStream | null = null;
   let videoCaptureStream: MediaStream | null = null;
   let audioDest: MediaStreamAudioDestinationNode | null = null;
-  let analyser: AnalyserNode | null = null;
   let rafId: number | null = null;
   let recorder: MediaRecorder | null = null;
-  let attachedAudioTrackCount = 0;
-  let maxRecordedAudioPeak = 0;
 
   const cleanup = () => {
     if (rafId !== null) cancelAnimationFrame(rafId);
@@ -310,7 +409,9 @@ export async function trimAndCompressVideo({
       throw new DOMException('Aborted', 'AbortError');
     }
 
-    const safeEnd = Math.min(video.duration || endSec, endSec);
+    const finiteDuration =
+      Number.isFinite(video.duration) && video.duration > 0 ? video.duration : endSec;
+    const safeEnd = Math.min(finiteDuration, endSec);
     const safeStart = Math.max(0, Math.min(startSec, safeEnd - 0.15));
 
     const srcW = video.videoWidth || 640;
@@ -346,19 +447,19 @@ export async function trimAndCompressVideo({
           await audioCtx.resume();
         }
         const source = audioCtx.createMediaElementSource(video);
-        analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 256;
         audioDest = audioCtx.createMediaStreamDestination();
-        source.connect(analyser);
-        analyser.connect(audioDest);
+        source.connect(audioDest);
+        // Connect silent zero-gain sink to destination so Web Audio graph keeps pulling frames
+        const zeroGain = audioCtx.createGain();
+        zeroGain.gain.value = 0;
+        source.connect(zeroGain);
+        zeroGain.connect(audioCtx.destination);
 
         const audioTracks = audioDest.stream.getAudioTracks();
         if (audioTracks.length > 0) {
           tracks.push(...audioTracks);
-          attachedAudioTrackCount = audioTracks.length;
         }
       } catch {
-        // Fallback: try video.captureStream() audio track if available
         try {
           const cap = video.captureStream?.() ?? video.mozCaptureStream?.() ?? null;
           if (cap) {
@@ -366,11 +467,10 @@ export async function trimAndCompressVideo({
             const audioTracks = cap.getAudioTracks();
             if (audioTracks.length > 0) {
               tracks.push(...audioTracks);
-              attachedAudioTrackCount = audioTracks.length;
             }
           }
         } catch {
-          // Proceed and verify audio post-recording
+          // Verify output file post-recording
         }
       }
     }
@@ -379,13 +479,11 @@ export async function trimAndCompressVideo({
     const mimeType = pickSupportedVideoRecorderMime();
     const recorderOptions: MediaRecorderOptions = {
       videoBitsPerSecond,
-      audioBitsPerSecond: 64_000,
       ...(mimeType ? { mimeType } : {})
     };
 
     recorder = new MediaRecorder(combinedStream, recorderOptions);
     const chunks: BlobPart[] = [];
-    const timeDomainBuf = analyser ? new Float32Array(analyser.fftSize) : null;
 
     const resultBlob = await new Promise<Blob>((resolve, reject) => {
       if (!recorder) {
@@ -414,23 +512,15 @@ export async function trimAndCompressVideo({
 
       recorder.onstop = () => {
         signal?.removeEventListener('abort', handleAbort);
-        const actualMime = recorder?.mimeType || mimeType || inferVideoMimeType(file);
-        resolve(new Blob(chunks, { type: actualMime }));
+        const cleanMime = stripMimeParams(
+          recorder?.mimeType || mimeType || inferVideoMimeType(file)
+        );
+        resolve(new Blob(chunks, { type: cleanMime }));
       };
 
       const renderFrame = () => {
         if (signal?.aborted) return;
         ctx.drawImage(video, 0, 0, outW, outH);
-
-        if (analyser && timeDomainBuf) {
-          analyser.getFloatTimeDomainData(timeDomainBuf);
-          for (let i = 0; i < timeDomainBuf.length; i++) {
-            const abs = Math.abs(timeDomainBuf[i]);
-            if (abs > maxRecordedAudioPeak) {
-              maxRecordedAudioPeak = abs;
-            }
-          }
-        }
 
         const progress = Math.min(
           99,
@@ -449,7 +539,6 @@ export async function trimAndCompressVideo({
         rafId = requestAnimationFrame(renderFrame);
       };
 
-      // Start video playback first so audio stream flows before MediaRecorder starts
       void video
         .play()
         .then(() => {
@@ -466,28 +555,28 @@ export async function trimAndCompressVideo({
         });
     });
 
-    const outMime = resultBlob.type || mimeType || 'video/webm';
+    const outMime = stripMimeParams(resultBlob.type || mimeType || 'video/webm');
     const trimmedFile = new File([resultBlob], buildTrimmedFileName(file.name, outMime), {
       type: outMime,
       lastModified: Date.now()
     });
 
-    // Verify whether audio actually made it into the MediaRecorder output
+    // Verify the actual muxed output file contains audible audio
     let fallbackAudioBlob: Blob | null = null;
     let audioWarning: string | null = null;
-    const audioLooksMissing = attachedAudioTrackCount === 0 || maxRecordedAudioPeak < 0.0002;
+    const outAudioCheck = await verifyMediaFileAudio(trimmedFile);
 
-    if (audioLooksMissing) {
+    if (!outAudioCheck.hasAudioTrack || outAudioCheck.peakAmplitude <= 0.0002) {
       try {
-        const extracted = await extractAudioWavBlob(file, safeStart, safeEnd);
-        if (extracted.peakAmplitude > 0.0005) {
+        const extracted = await extractAudioWavBlob(file, safeStart, safeEnd, 22050);
+        if (extracted.peakAmplitude > 0.0002) {
           fallbackAudioBlob = extracted.blob;
           audioWarning =
             '현재 브라우저 인코더에서 잘라낸 영상 오디오가 누락되어, 해당 구간 오디오(WAV)를 별도로 추출해 함께 연결했습니다.';
         }
       } catch {
         audioWarning =
-          '잘라낸 영상에 오디오가 포함되지 않았을 수 있습니다. 소리가 들리지 않으면 원본 파일로 다시 시도해 주세요.';
+          '잘라낸 영상에 오디오가 포함되지 않았을 수 있습니다. 소리가 들리지 않으면 설정에서 "영상 없이 소리만 등록 모드"를 사용해 보세요.';
       }
     }
 

@@ -32,6 +32,7 @@ export function SettingsModal({
   const [apiKey, setApiKey] = useState(settings.apiKey);
   const [language, setLanguage] = useState<LanguageOption>(settings.language);
   const [model, setModel] = useState<GeminiModelId>(settings.model);
+  const [audioOnlyCapture, setAudioOnlyCapture] = useState(settings.audioOnlyCapture);
   const [showKey, setShowKey] = useState(false);
 
   useEffect(() => {
@@ -39,6 +40,7 @@ export function SettingsModal({
       setApiKey(settings.apiKey);
       setLanguage(settings.language);
       setModel(settings.model);
+      setAudioOnlyCapture(settings.audioOnlyCapture);
       setShowKey(false);
     }
   }, [isOpen, settings]);
@@ -59,7 +61,8 @@ export function SettingsModal({
     onSave({
       apiKey: apiKey.trim(),
       language,
-      model
+      model,
+      audioOnlyCapture
     });
     onClose();
   };
@@ -69,7 +72,8 @@ export function SettingsModal({
     onSave({
       apiKey: '',
       language,
-      model
+      model,
+      audioOnlyCapture
     });
   };
 
@@ -207,6 +211,25 @@ export function SettingsModal({
               ))}
             </select>
           </div>
+
+          {/* Audio-only capture mode */}
+          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-xl border border-slate-700/80 bg-surface-800/80 p-3">
+            <div className="space-y-0.5">
+              <div className="text-xs font-semibold text-slate-100">
+                영상 없이 소리만 등록 모드
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-400">
+                카메라 영상 없이 음성(WAV)만 녹음하거나 선택한 영상에서 소리만 추출해
+                등록합니다. 용량이 1/20 이하로 줄고 목소리가 안정적으로 저장됩니다.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={audioOnlyCapture}
+              onChange={(e) => setAudioOnlyCapture(e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-600 bg-surface-950 accent-cyan-500"
+            />
+          </label>
 
           {/* Actions */}
           <div className="flex gap-2 pt-2">

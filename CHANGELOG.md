@@ -2,6 +2,14 @@
 
 All notable changes to **ClipHear-Cam** will be documented in this file.
 
+## [1.3.0] - 2027-01-02
+### Fixed
+- **앱 내 녹화·저장 영상 AI 분석 오류 해결**: `MediaRecorder`가 반환하는 `;codecs=...` 파라미터(`video/webm;codecs=vp8,opus`)를 제거해 Gemini API가 요구하는 순수 MIME 타입(`video/webm`, `video/mp4`, `audio/wav`)으로 전송하도록 수정 (`stripMimeParams`, `inferVideoMimeType`).
+- **앱 내 동영상 녹화·저장 시 무음 현상 개선**: `CameraRecorderModal`에서 `audio: true` 표준 라우팅 적용, 프리뷰 비디오 스트림에서 오디오 트랙 분리, 녹화 시작 전 마이크 레벨 미터 트랙 해제로 마이크 점유 충돌 제거, 녹화 완료 시 `verifyMediaFileAudio` 실음향 검증 및 Chrome WebM `Infinity` 길이 메타데이터 보정 적용. `trimAndCompressVideo`에도 zero-gain 싱크 연결 및 최종 출력 파일 검증(`verifyMediaFileAudio`) 반영.
+
+### Added
+- **영상 없이 소리만 등록 모드 (`audioOnlyCapture`)**: 설정 모달(`SettingsModal`) 및 입력창에서 토글 가능. Web Audio PCM 기반 전용 음성 녹음 모달(`AudioRecorderModal`, 22.05kHz 모노 WAV)을 제공하며, 모드가 켜진 상태에서 동영상 파일을 선택하면 음성(WAV)만 자동 추출해 등록·반복·무손실 A-B 구간 자르기·AI 분석 지원.
+
 ## [1.2.0] - 2027-01-01
 ### Added
 - **허용 범위 가드 (`15초 이하`)**: A-B 구간 길이 및 허용 범위 이내 여부를 실시간 표시하고 초과 시 `[15초로 맞추기]` 버튼 제공.

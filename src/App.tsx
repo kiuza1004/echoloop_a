@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnalysisSection } from './components/AnalysisSection';
+import { AudioRecorderModal } from './components/AudioRecorderModal';
 import { CameraRecorderModal } from './components/CameraRecorderModal';
 import { GuideModal } from './components/GuideModal';
 import { Header } from './components/Header';
@@ -25,11 +26,12 @@ import {
 import {
   canTrimVideoInBrowser,
   computeEffectiveTrimRange,
+  extractAudioWavBlob,
   MAX_TRIM_DURATION_SEC,
   trimAndCompressVideo
 } from './utils/mediaProcessor';
 import { loadSettings, saveSettings } from './utils/storage';
-import { inferVideoMimeType } from './utils/video';
+import { inferVideoMimeType, isAudioFile } from './utils/video';
 
 export default function App() {
   const [settings, setSettings] = useState<GeminiSettings>(() => loadSettings());
@@ -37,6 +39,7 @@ export default function App() {
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isLowResCameraOpen, setIsLowResCameraOpen] = useState(false);
+  const [isAudioRecorderOpen, setIsAudioRecorderOpen] = useState(false);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
@@ -45,6 +48,7 @@ export default function App() {
   const [videoDuration, setVideoDuration] = useState<number | null>(null);
   const [loopRange, setLoopRange] = useState<LoopRange>({ start: null, end: null });
   const [playbackRate, setPlaybackRate] = useState<PlaybackSpeed>(1.0);
+  const [isConvertingAudio, setIsConvertingAudio] = useState(false);
 
   const [isTrimming, setIsTrimming] = useState(false);
   const [trimProgress, setTrimProgress] = useState(0);
@@ -67,7 +71,7 @@ export default function App() {
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const trimAbortRef = useRef<AbortController | null>(null);
-  const canTrim = useMemo(() => canTrimVideoInBrowser(), []);
+  const browserCanTrimVideo = useMemo(() => canTrimVideoInBrowser(), []);
 
   useEffect(() => {
     void listSavedClips()
@@ -112,18 +116,23 @@ export default function App() {
     };
   }, []);
 
+  const currentIsAudio = useMemo(
+    () => (selectedFile ? isAudioFile(selectedFile) : false),
+    [selectedFile]
+  );
+
   const videoMeta: VideoMeta | null = useMemo(() => {
     if (!selectedFile || !videoUrl) return null;
     return {
       file: selectedFile,
       url: videoUrl,
-      name: selectedFile.name || '촬영한 영상.mp4',
+      name: selectedFile.name || (currentIsAudio ? '녹음한 음성.wav' : '촬영한 영상.mp4'),
       sizeBytes: selectedFile.size,
       duration: videoDuration
     };
-  }, [selectedFile, videoUrl, videoDuration]);
+  }, [selectedFile, videoUrl, videoDuration, currentIsAudio]);
 
-  const handleSelectFile = useCallback((file: File) => {
+  const applySelectedFile = useCallback((file: File, notice: string | null = null) => {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     trimAbortRef.current?.abort();
@@ -143,9 +152,48 @@ export default function App() {
     setAnalysisMode(null);
     setSentBytes(null);
     setAnalysisError(null);
-    setSaveFeedback(null);
+    setSaveFeedback(notice);
     setAudioWarning(null);
   }, []);
+
+  const handleSelectFile = useCallback(
+    async (file: File) => {
+      // When "audioOnlyCapture" is ON and user picks a video file, extract only 22.05kHz WAV audio
+      if (settings.audioOnlyCapture && !isAudioFile(file)) {
+        setIsConvertingAudio(true);
+        setAudioWarning(null);
+        setSaveFeedback(null);
+        try {
+          const extracted = await extractAudioWavBlob(file, null, null, 22050);
+          const baseName = file.name.replace(/\.[^/.]+$/, '') || 'cliphear-audio';
+          const audioFile = new File([extracted.blob], `${baseName}.wav`, {
+            type: 'audio/wav',
+            lastModified: Date.now()
+          });
+          applySelectedFile(
+            audioFile,
+            '소리만 등록 모드가 켜져 있어 영상에서 음성(WAV)만 가볍게 추출해 등록했습니다.'
+          );
+          if (extracted.peakAmplitude <= 0.00015) {
+            setAudioWarning('선택한 영상의 오디오 소리가 매우 작거나 무음입니다.');
+          }
+        } catch (err) {
+          applySelectedFile(file);
+          setAudioWarning(
+            err instanceof Error
+              ? `${err.message} 원본 파일로 불러왔습니다.`
+              : '음성만 추출하지 못해 원본 파일로 불러왔습니다.'
+          );
+        } finally {
+          setIsConvertingAudio(false);
+        }
+        return;
+      }
+
+      applySelectedFile(file);
+    },
+    [settings.audioOnlyCapture, applySelectedFile]
+  );
 
   const handleOpenSettings = useCallback((notice: string | null = null) => {
     setSettingsNotice(notice);
@@ -160,6 +208,15 @@ export default function App() {
       prev?.code === 'MISSING_API_KEY' || prev?.code === 'INVALID_API_KEY' ? null : prev
     );
   }, []);
+
+  const handleToggleAudioOnlyCapture = useCallback(
+    (next: boolean) => {
+      const updated: GeminiSettings = { ...settings, audioOnlyCapture: next };
+      saveSettings(updated);
+      setSettings(updated);
+    },
+    [settings]
+  );
 
   const handleCancelAnalysis = useCallback(() => {
     abortControllerRef.current?.abort();
@@ -295,7 +352,7 @@ export default function App() {
           setSavedClips(updated);
           setAudioWarning(trimmed.audioWarning);
           setSaveFeedback(
-            `"${clipTitle}" 구간만 보관함에 추출 저장했습니다. 원본 영상에서 다른 구간을 계속 선택해 정리할 수 있습니다.`
+            `"${clipTitle}" 구간만 보관함에 추출 저장했습니다. 원본에서 다른 구간도 계속 정리할 수 있습니다.`
           );
         } else {
           setSelectedFile(trimmed.file);
@@ -309,7 +366,7 @@ export default function App() {
           setAnalysisError(null);
           setAudioWarning(trimmed.audioWarning);
           setSaveFeedback(
-            `선택 구간(${effective.startSec.toFixed(1)}~${effective.endSec.toFixed(1)}s)만 남기고 저해상도(360p)로 정리했습니다.`
+            `선택 구간(${effective.startSec.toFixed(1)}~${effective.endSec.toFixed(1)}s)만 남기고 정리했습니다.`
           );
         }
       } catch (err) {
@@ -355,11 +412,12 @@ export default function App() {
         ? analysisResult.original.slice(0, 42)
         : selectedFile.name.replace(/\.[^/.]+$/, '');
 
+    const cleanMime = inferVideoMimeType(selectedFile);
     const clip: SavedClip = {
       id,
       title: existing?.title && !analysisResult ? existing.title : defaultTitle,
-      fileName: selectedFile.name || 'cliphear.mp4',
-      mimeType: inferVideoMimeType(selectedFile),
+      fileName: selectedFile.name || (currentIsAudio ? 'cliphear.wav' : 'cliphear.mp4'),
+      mimeType: cleanMime,
       sizeBytes: selectedFile.size + (fallbackAudioBlob?.size ?? 0),
       duration: videoDuration,
       blob: selectedFile,
@@ -387,6 +445,7 @@ export default function App() {
     }
   }, [
     selectedFile,
+    currentIsAudio,
     fallbackAudioBlob,
     activeSavedClipId,
     savedClips,
@@ -402,8 +461,9 @@ export default function App() {
     trimAbortRef.current?.abort();
     trimAbortRef.current = null;
 
+    const cleanMime = (clip.mimeType || clip.blob.type || 'video/mp4').split(';')[0].trim();
     const file = new File([clip.blob], clip.fileName, {
-      type: clip.mimeType || clip.blob.type || 'video/mp4',
+      type: cleanMime,
       lastModified: clip.createdAt
     });
 
@@ -446,11 +506,11 @@ export default function App() {
     if (!selectedFile || !videoUrl) return;
     const link = document.createElement('a');
     link.href = videoUrl;
-    link.download = selectedFile.name || 'cliphear-cam.mp4';
+    link.download = selectedFile.name || (currentIsAudio ? 'cliphear.wav' : 'cliphear.mp4');
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-  }, [selectedFile, videoUrl]);
+  }, [selectedFile, videoUrl, currentIsAudio]);
 
   return (
     <div className="min-h-screen bg-surface-950 text-slate-100">
@@ -463,8 +523,12 @@ export default function App() {
       <main className="mx-auto flex max-w-2xl flex-col gap-4 px-4 pb-12 pt-4">
         <VideoInputBar
           videoMeta={videoMeta}
-          onSelectFile={handleSelectFile}
+          audioOnlyCapture={settings.audioOnlyCapture}
+          isConvertingAudio={isConvertingAudio}
+          onSelectFile={(file) => void handleSelectFile(file)}
           onOpenLowResCamera={() => setIsLowResCameraOpen(true)}
+          onOpenAudioRecorder={() => setIsAudioRecorderOpen(true)}
+          onToggleAudioOnlyCapture={handleToggleAudioOnlyCapture}
         />
 
         {saveFeedback && (
@@ -482,6 +546,7 @@ export default function App() {
         {videoUrl && selectedFile && (
           <VideoPlayer
             videoUrl={videoUrl}
+            isAudioOnly={currentIsAudio}
             fallbackAudioUrl={fallbackAudioUrl}
             fileName={selectedFile.name}
             loopRange={loopRange}
@@ -489,7 +554,7 @@ export default function App() {
             isTrimming={isTrimming}
             trimProgress={trimProgress}
             trimError={trimError}
-            canTrim={canTrim}
+            canTrim={browserCanTrimVideo || currentIsAudio}
             isSavedToLibrary={Boolean(activeSavedClipId)}
             onLoopRangeChange={setLoopRange}
             onPlaybackRateChange={setPlaybackRate}
@@ -503,6 +568,7 @@ export default function App() {
 
         <AnalysisSection
           hasVideo={Boolean(selectedFile && videoUrl)}
+          isAudioOnly={currentIsAudio}
           fileSizeBytes={selectedFile?.size ?? 0}
           loopRange={loopRange}
           preferAudioOnly={preferAudioOnly}
@@ -540,8 +606,18 @@ export default function App() {
 
       <CameraRecorderModal
         isOpen={isLowResCameraOpen}
-        onRecorded={handleSelectFile}
+        onRecorded={(file) => void handleSelectFile(file)}
+        onSwitchToAudioOnly={() => {
+          handleToggleAudioOnlyCapture(true);
+          setIsAudioRecorderOpen(true);
+        }}
         onClose={() => setIsLowResCameraOpen(false)}
+      />
+
+      <AudioRecorderModal
+        isOpen={isAudioRecorderOpen}
+        onRecorded={(file) => applySelectedFile(file, '소리(WAV) 녹음이 완료되어 바로 등록되었습니다.')}
+        onClose={() => setIsAudioRecorderOpen(false)}
       />
     </div>
   );

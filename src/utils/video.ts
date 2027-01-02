@@ -13,13 +13,42 @@ const EXT_TO_MIME: Record<string, string> = {
   avi: 'video/avi',
   mpg: 'video/mpeg',
   mpeg: 'video/mpeg',
-  '3gp': 'video/3gpp'
+  '3gp': 'video/3gpp',
+  wav: 'audio/wav',
+  mp3: 'audio/mp3',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  ogg: 'audio/ogg',
+  opus: 'audio/opus',
+  flac: 'audio/flac',
+  weba: 'audio/webm'
 };
 
+const AUDIO_EXT_SET = new Set(['wav', 'mp3', 'm4a', 'aac', 'ogg', 'opus', 'flac', 'weba']);
+
+export function stripMimeParams(mime: string): string {
+  return mime.split(';')[0].trim().toLowerCase();
+}
+
+export function isAudioFile(file: { name: string; type?: string }): boolean {
+  const cleanType = stripMimeParams(file.type ?? '');
+  if (cleanType.startsWith('audio/')) return true;
+  if (cleanType.startsWith('video/')) return false;
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  return AUDIO_EXT_SET.has(ext);
+}
+
+/**
+ * Infers a clean base MIME type without `;codecs=...` parameters
+ * (Gemini API rejects MIME types containing codec parameter suffixes).
+ */
 export function inferVideoMimeType(file: File): string {
-  const rawType = file.type?.trim().toLowerCase();
-  if (rawType && rawType.startsWith('video/')) {
+  const rawType = stripMimeParams(file.type ?? '');
+  if (rawType && (rawType.startsWith('video/') || rawType.startsWith('audio/'))) {
     if (rawType === 'video/x-m4v') return 'video/mp4';
+    if (rawType === 'audio/x-wav' || rawType === 'audio/wave') return 'audio/wav';
+    if (rawType === 'audio/mpeg') return 'audio/mp3';
+    if (rawType === 'audio/x-m4a') return 'audio/mp4';
     return rawType;
   }
 

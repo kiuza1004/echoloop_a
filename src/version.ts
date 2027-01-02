@@ -4,9 +4,18 @@ export interface ChangelogEntry {
   changes: string[];
 }
 
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '1.3.0';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: '1.3.0',
+    date: '2027-01-02',
+    changes: [
+      '앱 내 녹화/잘라내기 파일의 MIME 코덱 파라미터(`;codecs=...`) 제거로 Gemini AI 분석 HTTP 400 오류 해결',
+      '앱 내 카메라 녹화 시 표준 마이크 입력(`audio: true`), 프리뷰/미터 트랙 분리, 녹화 후 실제 음성 검증, Chrome WebM 길이(`Infinity`) 보정 적용',
+      '영상 없이 음성(22.05kHz PCM WAV)만 녹음하거나 선택한 영상에서 소리만 추출해 등록·반복·자르기·AI 분석하는 [영상 없이 소리만 등록 모드] 설정 추가'
+    ]
+  },
   {
     version: '1.2.0',
     date: '2027-01-01',

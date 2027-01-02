@@ -15,6 +15,7 @@ export interface GeminiSettings {
   apiKey: string;
   language: LanguageOption;
   model: GeminiModelId;
+  audioOnlyCapture: boolean;
 }
 
 export interface LoopRange {

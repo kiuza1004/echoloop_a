@@ -18,6 +18,7 @@ import { formatFileSize, MAX_INLINE_VIDEO_BYTES } from '../utils/video';
 
 interface AnalysisSectionProps {
   hasVideo: boolean;
+  isAudioOnly: boolean;
   fileSizeBytes: number;
   loopRange: LoopRange;
   preferAudioOnly: boolean;
@@ -40,6 +41,7 @@ function formatLanguageLabel(lang: string): string {
 
 export function AnalysisSection({
   hasVideo,
+  isAudioOnly,
   fileSizeBytes,
   loopRange,
   preferAudioOnly,
@@ -96,11 +98,15 @@ export function AnalysisSection({
           >
             <Sparkles className="h-4 w-4" />
             <span>
-              {isOverInlineVideoLimit || preferAudioOnly
+              {isAudioOnly
                 ? hasLoopSlice
-                  ? 'A-B 구간 오디오로 AI 분석'
-                  : '오디오 추출 AI 음절/뜻 분석'
-                : 'AI 음절/뜻 분석'}
+                  ? 'A-B 구간 소리만 AI 음절/뜻 분석'
+                  : '소리 파일 AI 음절/뜻 분석'
+                : isOverInlineVideoLimit || preferAudioOnly
+                  ? hasLoopSlice
+                    ? 'A-B 구간 오디오로 AI 분석'
+                    : '오디오 추출 AI 음절/뜻 분석'
+                  : 'AI 음절/뜻 분석'}
             </span>
           </button>
         ) : (
@@ -132,12 +138,14 @@ export function AnalysisSection({
 
         <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-400">
           <span>
-            {isOverInlineVideoLimit
-              ? `※ 14.5MB 초과 → ${hasLoopSlice ? 'A-B 구간 ' : ''}오디오(WAV)만 자동 추출 전송`
-              : '※ 15초 이하의 짧은 영상 권장 (저해상도 촬영/구간 자르기 활용 가능)'}
+            {isAudioOnly
+              ? `※ 음성 전용 파일(${hasLoopSlice ? 'A-B 구간 ' : ''}WAV/오디오)이 Gemini AI로 전송됩니다`
+              : isOverInlineVideoLimit
+                ? `※ 14.5MB 초과 → ${hasLoopSlice ? 'A-B 구간 ' : ''}오디오(WAV)만 자동 추출 전송`
+                : '※ 15초 이하의 짧은 영상 권장 (저해상도 촬영/구간 자르기 활용 가능)'}
           </span>
 
-          {!isOverInlineVideoLimit && (
+          {!isAudioOnly && !isOverInlineVideoLimit && (
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-300">
               <input
                 type="checkbox"

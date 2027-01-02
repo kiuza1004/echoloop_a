@@ -30,6 +30,7 @@ const MIN_LOOP_GAP_SEC = 0.15;
 
 interface VideoPlayerProps {
   videoUrl: string;
+  isAudioOnly: boolean;
   fallbackAudioUrl?: string | null;
   fileName: string;
   loopRange: LoopRange;
@@ -50,6 +51,7 @@ interface VideoPlayerProps {
 
 export function VideoPlayer({
   videoUrl,
+  isAudioOnly,
   fallbackAudioUrl,
   fileName,
   loopRange,
@@ -373,93 +375,195 @@ export function VideoPlayer({
         />
       )}
 
-      {/* Video Viewport */}
-      <div className="relative flex items-center justify-center bg-black">
-        <video
-          ref={videoRef}
-          src={videoUrl}
-          playsInline
-          preload="auto"
-          onClick={togglePlay}
-          onLoadedMetadata={(e) => {
-            const vid = e.currentTarget;
-            const dur = Number.isFinite(vid.duration) ? vid.duration : 0;
-            setDuration(dur);
-            onDurationDetected(dur);
-            syncPlaybackSettings();
-          }}
-          onPlay={() => {
-            syncPlaybackSettings();
-            if (fallbackAudioRef.current && fallbackAudioRef.current.paused) {
-              fallbackAudioRef.current.currentTime = videoRef.current?.currentTime ?? 0;
-              void fallbackAudioRef.current.play().catch(() => undefined);
-            }
-            setIsPlaying(true);
-          }}
-          onPause={() => {
-            fallbackAudioRef.current?.pause();
-            setIsPlaying(false);
-          }}
-          onEnded={() => {
-            const video = videoRef.current;
-            const audio = fallbackAudioRef.current;
-            const { start, end } = loopRef.current;
-            if (video && start !== null && end !== null) {
-              video.currentTime = start;
-              if (audio) {
-                audio.currentTime = start;
-                void audio.play().catch(() => undefined);
+      {/* Viewport: Sleek Audio Deck when audio-only, Video viewport otherwise */}
+      {isAudioOnly ? (
+        <div className="relative flex flex-col items-center justify-center bg-gradient-to-br from-surface-950 via-surface-900 to-indigo-950/40 px-4 py-8">
+          <audio
+            ref={videoRef as React.RefObject<HTMLAudioElement>}
+            src={videoUrl}
+            preload="auto"
+            onLoadedMetadata={(e) => {
+              const media = e.currentTarget;
+              const dur = Number.isFinite(media.duration) ? media.duration : 0;
+              setDuration(dur);
+              onDurationDetected(dur);
+              syncPlaybackSettings();
+            }}
+            onDurationChange={(e) => {
+              const media = e.currentTarget;
+              if (Number.isFinite(media.duration) && media.duration > 0) {
+                setDuration(media.duration);
+                onDurationDetected(media.duration);
               }
-              void video.play().catch(() => undefined);
-            } else {
-              audio?.pause();
-              setIsPlaying(false);
-            }
-          }}
-          onTimeUpdate={(e) => {
-            if (!isPlaying) {
-              setCurrentTime(e.currentTarget.currentTime);
-            }
-          }}
-          onRateChange={syncPlaybackSettings}
-          className="max-h-[44vh] w-full cursor-pointer object-contain"
-        />
+            }}
+            onPlay={() => {
+              syncPlaybackSettings();
+              setIsPlaying(true);
+            }}
+            onPause={() => setIsPlaying(false)}
+            onEnded={() => {
+              const media = videoRef.current;
+              const { start, end } = loopRef.current;
+              if (media && start !== null && end !== null) {
+                media.currentTime = start;
+                void media.play().catch(() => undefined);
+              } else {
+                setIsPlaying(false);
+              }
+            }}
+            onTimeUpdate={(e) => {
+              if (!isPlaying) {
+                setCurrentTime(e.currentTarget.currentTime);
+              }
+            }}
+            onRateChange={syncPlaybackSettings}
+            className="hidden"
+          />
 
-        {/* Top Status Badges */}
-        <div className="pointer-events-none absolute left-2.5 right-2.5 top-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-cyan-300 backdrop-blur-sm ring-1 ring-white/10">
+          <button
+            type="button"
+            onClick={togglePlay}
+            aria-label={isPlaying ? '음성 일시정지' : '음성 재생'}
+            className={`flex h-16 w-16 items-center justify-center rounded-full transition hover:scale-105 ${
+              isPlaying
+                ? 'bg-cyan-500 text-slate-950 shadow-lg shadow-cyan-500/30'
+                : 'bg-cyan-500/20 text-cyan-300 ring-1 ring-cyan-400/50'
+            }`}
+          >
+            {isPlaying ? (
+              <Pause className="h-7 w-7 fill-current" />
+            ) : (
+              <Play className="ml-0.5 h-7 w-7 fill-current" />
+            )}
+          </button>
+
+          <div className="mt-3 flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+            <AudioLines className="h-4 w-4 text-cyan-400" />
+            <span>음성 전용 반복 학습 모드</span>
+          </div>
+          <p className="mt-0.5 max-w-xs truncate text-[11px] text-slate-400">{fileName}</p>
+
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+            <span className="inline-flex items-center gap-1 rounded-full bg-black/50 px-2.5 py-1 text-[11px] font-medium text-cyan-300 ring-1 ring-white/10">
               <Gauge className="h-3 w-3" />
               {playbackRate.toFixed(playbackRate === 1 || playbackRate === 0.5 || playbackRate === 0.7 ? 1 : 2)}x · 피치 유지
             </span>
-            {hasFallbackAudio && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/80 px-2 py-1 text-[10px] font-semibold text-slate-950 backdrop-blur-sm">
-                <AudioLines className="h-3 w-3" />
-                별도 WAV 오디오 동기화
+            {isLoopActive && loopRange.start !== null && loopRange.end !== null && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/85 px-2.5 py-1 text-[11px] font-semibold text-white">
+                <Repeat className="h-3 w-3" />
+                {loopRange.start.toFixed(1)}s ~ {loopRange.end.toFixed(1)}s
+              </span>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="relative flex items-center justify-center bg-black">
+          <video
+            ref={videoRef}
+            src={videoUrl}
+            playsInline
+            preload="auto"
+            onClick={togglePlay}
+            onLoadedMetadata={(e) => {
+              const vid = e.currentTarget;
+              if (vid.duration === Infinity) {
+                // Fix Chrome MediaRecorder WebM missing duration metadata
+                vid.currentTime = 1e10;
+                const fixWebmDuration = () => {
+                  vid.currentTime = 0;
+                  const realDur = Number.isFinite(vid.duration) ? vid.duration : 0;
+                  setDuration(realDur);
+                  onDurationDetected(realDur);
+                  syncPlaybackSettings();
+                };
+                vid.addEventListener('timeupdate', fixWebmDuration, { once: true });
+                return;
+              }
+              const dur = Number.isFinite(vid.duration) ? vid.duration : 0;
+              setDuration(dur);
+              onDurationDetected(dur);
+              syncPlaybackSettings();
+            }}
+            onDurationChange={(e) => {
+              const vid = e.currentTarget;
+              if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                setDuration(vid.duration);
+                onDurationDetected(vid.duration);
+              }
+            }}
+            onPlay={() => {
+              syncPlaybackSettings();
+              if (fallbackAudioRef.current && fallbackAudioRef.current.paused) {
+                fallbackAudioRef.current.currentTime = videoRef.current?.currentTime ?? 0;
+                void fallbackAudioRef.current.play().catch(() => undefined);
+              }
+              setIsPlaying(true);
+            }}
+            onPause={() => {
+              fallbackAudioRef.current?.pause();
+              setIsPlaying(false);
+            }}
+            onEnded={() => {
+              const video = videoRef.current;
+              const audio = fallbackAudioRef.current;
+              const { start, end } = loopRef.current;
+              if (video && start !== null && end !== null) {
+                video.currentTime = start;
+                if (audio) {
+                  audio.currentTime = start;
+                  void audio.play().catch(() => undefined);
+                }
+                void video.play().catch(() => undefined);
+              } else {
+                audio?.pause();
+                setIsPlaying(false);
+              }
+            }}
+            onTimeUpdate={(e) => {
+              if (!isPlaying) {
+                setCurrentTime(e.currentTarget.currentTime);
+              }
+            }}
+            onRateChange={syncPlaybackSettings}
+            className="max-h-[44vh] w-full cursor-pointer object-contain"
+          />
+
+          {/* Top Status Badges */}
+          <div className="pointer-events-none absolute left-2.5 right-2.5 top-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-cyan-300 backdrop-blur-sm ring-1 ring-white/10">
+                <Gauge className="h-3 w-3" />
+                {playbackRate.toFixed(playbackRate === 1 || playbackRate === 0.5 || playbackRate === 0.7 ? 1 : 2)}x · 피치 유지
+              </span>
+              {hasFallbackAudio && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/80 px-2 py-1 text-[10px] font-semibold text-slate-950 backdrop-blur-sm">
+                  <AudioLines className="h-3 w-3" />
+                  별도 WAV 오디오 동기화
+                </span>
+              )}
+            </div>
+
+            {isLoopActive && loopRange.start !== null && loopRange.end !== null && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/85 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">
+                <Repeat className="h-3 w-3" />
+                {loopRange.start.toFixed(1)}s ~ {loopRange.end.toFixed(1)}s
               </span>
             )}
           </div>
 
-          {isLoopActive && loopRange.start !== null && loopRange.end !== null && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/85 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm">
-              <Repeat className="h-3 w-3" />
-              {loopRange.start.toFixed(1)}s ~ {loopRange.end.toFixed(1)}s
-            </span>
+          {/* Center Play Overlay when paused */}
+          {!isPlaying && (
+            <button
+              type="button"
+              onClick={togglePlay}
+              aria-label="영상 재생"
+              className="absolute flex h-14 w-14 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-sm ring-1 ring-white/25 transition hover:scale-105 hover:bg-cyan-500 hover:text-slate-950"
+            >
+              <Play className="ml-0.5 h-6 w-6 fill-current" />
+            </button>
           )}
         </div>
-
-        {/* Center Play Overlay when paused */}
-        {!isPlaying && (
-          <button
-            type="button"
-            onClick={togglePlay}
-            aria-label="영상 재생"
-            className="absolute flex h-14 w-14 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-sm ring-1 ring-white/25 transition hover:scale-105 hover:bg-cyan-500 hover:text-slate-950"
-          >
-            <Play className="ml-0.5 h-6 w-6 fill-current" />
-          </button>
-        )}
-      </div>
+      )}
 
       {/* Controls Area */}
       <div className="space-y-3.5 p-3.5 sm:p-4">

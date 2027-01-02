@@ -7,14 +7,20 @@ import {
   MicOff,
   Square,
   Video,
+  Volume2,
   X
 } from 'lucide-react';
 import type { CameraResolutionPreset } from '../types';
-import { pickSupportedVideoRecorderMime } from '../utils/mediaProcessor';
+import {
+  pickSupportedVideoRecorderMime,
+  verifyMediaFileAudio
+} from '../utils/mediaProcessor';
+import { stripMimeParams } from '../utils/video';
 
 interface CameraRecorderModalProps {
   isOpen: boolean;
   onRecorded: (file: File) => void;
+  onSwitchToAudioOnly: () => void;
   onClose: () => void;
 }
 
@@ -49,6 +55,7 @@ function formatClock(sec: number): string {
 export function CameraRecorderModal({
   isOpen,
   onRecorded,
+  onSwitchToAudioOnly,
   onClose
 }: CameraRecorderModalProps) {
   const previewVideoRef = useRef<HTMLVideoElement>(null);
@@ -57,9 +64,9 @@ export function CameraRecorderModal({
   const chunksRef = useRef<BlobPart[]>([]);
   const timerRef = useRef<number | null>(null);
   const meterCtxRef = useRef<AudioContext | null>(null);
+  const meterTrackRef = useRef<MediaStreamTrack | null>(null);
   const meterRafRef = useRef<number | null>(null);
   const cancelledRef = useRef(false);
-  const hadMicSignalRef = useRef(false);
 
   const [preset, setPreset] = useState<CameraResolutionPreset>('360p');
   const [isInitializing, setIsInitializing] = useState(false);
@@ -68,20 +75,29 @@ export function CameraRecorderModal({
   const [hasAudioTrack, setHasAudioTrack] = useState(true);
   const [micLevel, setMicLevel] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [silentWarningFile, setSilentWarningFile] = useState<File | null>(null);
+
+  const stopMeterOnly = useCallback(() => {
+    if (meterRafRef.current !== null) {
+      cancelAnimationFrame(meterRafRef.current);
+      meterRafRef.current = null;
+    }
+    if (meterTrackRef.current) {
+      meterTrackRef.current.stop();
+      meterTrackRef.current = null;
+    }
+    if (meterCtxRef.current && meterCtxRef.current.state !== 'closed') {
+      void meterCtxRef.current.close().catch(() => undefined);
+    }
+    meterCtxRef.current = null;
+  }, []);
 
   const stopCameraResources = useCallback(() => {
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    if (meterRafRef.current !== null) {
-      cancelAnimationFrame(meterRafRef.current);
-      meterRafRef.current = null;
-    }
-    if (meterCtxRef.current && meterCtxRef.current.state !== 'closed') {
-      void meterCtxRef.current.close().catch(() => undefined);
-    }
-    meterCtxRef.current = null;
+    stopMeterOnly();
 
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       try {
@@ -96,16 +112,16 @@ export function CameraRecorderModal({
     if (previewVideoRef.current) {
       previewVideoRef.current.srcObject = null;
     }
-  }, []);
+  }, [stopMeterOnly]);
 
   const initCamera = useCallback(
     async (selectedPreset: CameraResolutionPreset) => {
       stopCameraResources();
       setErrorMsg(null);
+      setSilentWarningFile(null);
       setIsRecording(false);
       setElapsedSec(0);
       setMicLevel(0);
-      hadMicSignalRef.current = false;
 
       if (
         typeof navigator === 'undefined' ||
@@ -113,7 +129,7 @@ export function CameraRecorderModal({
         typeof MediaRecorder === 'undefined'
       ) {
         setErrorMsg(
-          '현재 브라우저에서는 앱 내 저해상도 녹화를 지원하지 않습니다. 아래의 "기본 카메라 앱" 버튼을 이용해 주세요.'
+          '현재 브라우저에서는 앱 내 저해상도 녹화를 지원하지 않습니다. "기본 카메라" 또는 "소리만 녹음"을 이용해 주세요.'
         );
         return;
       }
@@ -121,6 +137,7 @@ export function CameraRecorderModal({
       const cfg = PRESET_CONFIG[selectedPreset];
       setIsInitializing(true);
       try {
+        // Request standard `audio: true` so Android/iOS hardware mic routing works reliably
         const stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: 'environment' },
@@ -128,11 +145,7 @@ export function CameraRecorderModal({
             height: { ideal: cfg.height },
             frameRate: { ideal: 24, max: 30 }
           },
-          audio: {
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: true
-          }
+          audio: true
         });
         streamRef.current = stream;
 
@@ -142,7 +155,7 @@ export function CameraRecorderModal({
           audioTracks.some((t) => t.readyState === 'live' && t.enabled);
         setHasAudioTrack(audioReady);
 
-        // Visual mic level monitor so user can verify sound input before/while recording
+        // Use a cloned audio track for pre-recording mic level check, stopped before MediaRecorder starts
         if (audioReady) {
           const AudioCtx =
             window.AudioContext ||
@@ -150,27 +163,27 @@ export function CameraRecorderModal({
               .webkitAudioContext;
           if (AudioCtx) {
             try {
+              const cloned = audioTracks[0].clone();
+              meterTrackRef.current = cloned;
+              const meterStream = new MediaStream([cloned]);
               const ctx = new AudioCtx();
               meterCtxRef.current = ctx;
               if (ctx.state === 'suspended') {
                 await ctx.resume();
               }
-              const src = ctx.createMediaStreamSource(stream);
+              const src = ctx.createMediaStreamSource(meterStream);
               const analyser = ctx.createAnalyser();
               analyser.fftSize = 256;
               src.connect(analyser);
               const data = new Uint8Array(analyser.frequencyBinCount);
 
               const updateMeter = () => {
-                if (!streamRef.current) return;
+                if (!meterCtxRef.current || !streamRef.current) return;
                 analyser.getByteTimeDomainData(data);
                 let peak = 0;
                 for (let i = 0; i < data.length; i++) {
                   const v = Math.abs(data[i] - 128) / 128;
                   if (v > peak) peak = v;
-                }
-                if (peak > 0.015) {
-                  hadMicSignalRef.current = true;
                 }
                 setMicLevel(Math.min(100, Math.round(peak * 220)));
                 meterRafRef.current = requestAnimationFrame(updateMeter);
@@ -182,13 +195,15 @@ export function CameraRecorderModal({
           }
         }
 
+        // Attach ONLY video tracks to preview <video> so preview never contends with audio capture
         if (previewVideoRef.current) {
-          previewVideoRef.current.srcObject = stream;
+          const videoOnlyStream = new MediaStream(stream.getVideoTracks());
+          previewVideoRef.current.srcObject = videoOnlyStream;
           await previewVideoRef.current.play().catch(() => undefined);
         }
       } catch {
         setErrorMsg(
-          '카메라·마이크 권한이 거부되었거나 장치를 열 수 없습니다. 브라우저 권한을 허용하거나 "기본 카메라 앱"을 이용해 주세요.'
+          '카메라·마이크 권한이 거부되었거나 장치를 열 수 없습니다. 브라우저 권한을 허용하거나 "기본 카메라" 또는 "소리만 녹음"을 이용해 주세요.'
         );
       } finally {
         setIsInitializing(false);
@@ -222,15 +237,18 @@ export function CameraRecorderModal({
     const stream = streamRef.current;
     if (!stream || isRecording) return;
 
+    // Release pre-recording mic meter so MediaRecorder gets exclusive mic ownership
+    stopMeterOnly();
+    setSilentWarningFile(null);
+    setErrorMsg(null);
+
     const mimeType = pickSupportedVideoRecorderMime();
     const cfg = PRESET_CONFIG[preset];
     chunksRef.current = [];
-    hadMicSignalRef.current = false;
 
     try {
       const recorder = new MediaRecorder(stream, {
         videoBitsPerSecond: cfg.videoBitsPerSecond,
-        audioBitsPerSecond: 64_000,
         ...(mimeType ? { mimeType } : {})
       });
       recorderRef.current = recorder;
@@ -248,9 +266,10 @@ export function CameraRecorderModal({
         }
         if (cancelledRef.current) return;
 
-        const actualMime = recorder.mimeType || mimeType || 'video/webm';
-        const ext = actualMime.includes('mp4') ? 'mp4' : 'webm';
-        const blob = new Blob(chunksRef.current, { type: actualMime });
+        // Strip `;codecs=...` parameters so Gemini API & Media players receive clean base MIME
+        const cleanMime = stripMimeParams(recorder.mimeType || mimeType || 'video/webm');
+        const ext = cleanMime.includes('mp4') ? 'mp4' : 'webm';
+        const blob = new Blob(chunksRef.current, { type: cleanMime });
         if (blob.size === 0) {
           setErrorMsg('녹화된 영상 데이터가 비어 있습니다. 다시 촬영해 주세요.');
           setIsRecording(false);
@@ -269,12 +288,21 @@ export function CameraRecorderModal({
         ].join('');
 
         const file = new File([blob], `cliphear-${preset}-${stamp}.${ext}`, {
-          type: actualMime,
+          type: cleanMime,
           lastModified: Date.now()
         });
-        stopCameraResources();
-        onRecorded(file);
-        onClose();
+
+        void verifyMediaFileAudio(file).then((check) => {
+          if (cancelledRef.current) return;
+          if (!check.hasAudioTrack || check.peakAmplitude <= 0.00015) {
+            setIsRecording(false);
+            setSilentWarningFile(file);
+            return;
+          }
+          stopCameraResources();
+          onRecorded(file);
+          onClose();
+        });
       };
 
       cancelledRef.current = false;
@@ -292,7 +320,7 @@ export function CameraRecorderModal({
         });
       }, 1000);
     } catch {
-      setErrorMsg('녹화를 시작하지 못했습니다. 기본 카메라 앱을 이용해 주세요.');
+      setErrorMsg('녹화를 시작하지 못했습니다. "기본 카메라" 또는 "소리만 녹음"을 이용해 주세요.');
     }
   };
 
@@ -355,19 +383,19 @@ export function CameraRecorderModal({
             </div>
           )}
 
-          {/* Live Mic Meter Badge */}
-          {!isInitializing && !errorMsg && (
+          {/* Live Mic Meter Badge (shown pre-recording) */}
+          {!isInitializing && !errorMsg && !isRecording && (
             <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between rounded-xl bg-black/65 px-3 py-1.5 text-[11px] backdrop-blur-sm">
               <div className="flex items-center gap-1.5">
                 {hasAudioTrack ? (
                   <>
                     <Mic className="h-3.5 w-3.5 text-emerald-400" />
-                    <span className="text-slate-200">마이크 입력</span>
+                    <span className="text-slate-200">마이크 대기 정상</span>
                   </>
                 ) : (
                   <>
                     <MicOff className="h-3.5 w-3.5 text-rose-400" />
-                    <span className="text-rose-200">마이크 미연결 (무음 주의)</span>
+                    <span className="text-rose-200">마이크 미연결</span>
                   </>
                 )}
               </div>
@@ -391,9 +419,51 @@ export function CameraRecorderModal({
             </div>
           )}
 
+          {silentWarningFile && (
+            <div className="space-y-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-100">
+              <p>
+                녹화된 파일에서 목소리(오디오)가 감지되지 않았습니다. 기기 브라우저가 동영상
+                녹화 시 마이크를 차단했을 수 있습니다.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void initCamera(preset)}
+                  className="rounded-lg bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
+                >
+                  다시 촬영
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopCameraResources();
+                    onClose();
+                    onSwitchToAudioOnly();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-cyan-500 px-2.5 py-1.5 text-[11px] font-bold text-slate-950 hover:bg-cyan-400"
+                >
+                  <Volume2 className="h-3.5 w-3.5" />
+                  <span>소리만 녹음(WAV)으로 전환</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const file = silentWarningFile;
+                    stopCameraResources();
+                    onRecorded(file);
+                    onClose();
+                  }}
+                  className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-300 hover:bg-slate-800"
+                >
+                  그래도 사용
+                </button>
+              </div>
+            </div>
+          )}
+
           {!hasAudioTrack && !errorMsg && !isInitializing && (
             <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-              마이크 트랙이 감지되지 않았습니다. 브라우저 마이크 권한을 확인하거나 &quot;기본 카메라&quot; 버튼을 이용해 주세요.
+              마이크 트랙이 감지되지 않았습니다. 브라우저 마이크 권한을 확인하거나 &quot;기본 카메라&quot;를 이용해 주세요.
             </div>
           )}
 
@@ -454,7 +524,7 @@ export function CameraRecorderModal({
 
           <p className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
             <Camera className="h-3.5 w-3.5 text-cyan-400" />
-            <span>초록색 마이크 막대 확인 · 최대 3분 촬영 후 A-B 구간만 정리 가능</span>
+            <span>녹화 완료 시 목소리 포함 여부와 호환 포맷을 자동 검증합니다.</span>
           </p>
         </div>
       </div>
